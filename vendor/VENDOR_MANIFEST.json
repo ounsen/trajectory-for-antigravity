@@ -6,8 +6,8 @@
   "bundledPeers": {
     "zod": "4.6.6"
   },
-  "bytes": 541932,
-  "sha256": "f9e222cfe9c4556dbcd2e1bf62c13970bbd3ffed60ce68dd9ba62143a2d82b26",
+  "bytes": 541828,
+  "sha256": "d24b6ae50dbc989539db8287e217f41f0833f2b0a81ac4c6dbde444715ef5cd0",
   "buildCommand": "npm install --no-save @modelcontextprotocol/ext-apps@2.0.4 && npx esbuild --bundle --format=esm --minify --platform=browser node_modules/@modelcontextprotocol/ext-apps/dist/src/app-with-deps.js --outfile=vendor/ext-apps.bundle.js",
   "verifyCommand": "python -c \"import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('vendor/ext-apps.bundle.js').read_bytes()).hexdigest())\""
 }
