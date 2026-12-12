@@ -1,0 +1,13 @@
+[project]
+name = "trajectory"
+version = "0.1.0"
+description = "Instrument-grade trajectory debugger & execution auditor for Google Antigravity."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/ounsen/trajectory-for-antigravity"
+Repository = "https://github.com/ounsen/trajectory-for-antigravity"
+Issues = "https://github.com/ounsen/trajectory-for-antigravity/issues"

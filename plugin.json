@@ -1,0 +1,25 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "trajectory",
+  "displayName": "Trajectory",
+  "version": "0.1.0",
+  "description": "Instrument-grade trajectory debugger for Google Antigravity (Desktop & CLI): 3-lane real-time timeline with zoom/pan, virtualized ledger, composable query bar, unified diffs, terminal outputs, raw JSON inspector, subagents/swarms/workflows, Secrets mode, and Markdown exports.",
+  "author": "ounsen",
+  "homepage": "https://github.com/ounsen/trajectory-for-antigravity",
+  "repository": "https://github.com/ounsen/trajectory-for-antigravity",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Trajectory view for the current session",
+    "Inspect the trajectory and failed tool calls for this session",
+    "Open Trajectory to review diffs and timeline bottlenecks"
+  ],
+  "license": "MIT",
+  "keywords": [
+    "trajectory",
+    "timeline",
+    "debugger",
+    "markdown",
+    "tools",
+    "mcp-app"
+  ]
+}

@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-{{CSP_NONCE}}'; style-src-attr 'unsafe-inline'; script-src 'nonce-{{CSP_NONCE}}'; img-src data: blob:; font-src data: blob:; form-action 'none'; base-uri 'none';" />
+  <title>Trajectory</title>
+  <style nonce="{{CSP_NONCE}}">{{STYLES}}</style>
+</head>
+<body>
+  <div id="root" class="root">
+    <header class="toolbar" id="toolbar" role="toolbar" aria-label="Trajectory toolbar">
+      <div class="toolbar-inner">
+        <div class="toolbar-actions">
+          <div class="nav-hist-group">
+            <button class="tb-icon-only" id="btn-nav-back" aria-label="History back" disabled>←</button>
+            <button class="tb-icon-only" id="btn-nav-fwd" aria-label="History forward" disabled>→</button>
+          </div>
+          <span class="tb-sep" aria-hidden="true"></span>
+          <button class="tb-btn" id="btn-timeline-mode" aria-pressed="true">
+            <svg class="tb-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.25"/>
+              <path d="M8 4.8V8l2.4 1.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+            </svg>
+            <span id="lbl-timeline-mode">Duration</span>
+          </button>
+          <button class="tb-btn" id="btn-turns" aria-pressed="true">
+            <svg class="tb-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="2.5" y="3" width="11" height="3.5" rx="1" stroke="currentColor" stroke-width="1.2"/>
+              <rect x="2.5" y="9.5" width="11" height="3.5" rx="1" stroke="currentColor" stroke-width="1.2"/>
+            </svg>
+            <span id="lbl-turns">Turns</span>
+          </button>
+          <button class="tb-btn" id="btn-calls" aria-pressed="true">
+            <svg class="tb-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4.5 5.2L7.3 8l-2.8 2.8M8.5 10.8h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span id="lbl-calls">Calls</span>
+          </button>
+          <button class="tb-btn" id="btn-subcalls" aria-pressed="false">
+            <svg class="tb-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="4.5" cy="4" r="1.5" stroke="currentColor" stroke-width="1.2"/>
+              <circle cx="4.5" cy="12" r="1.5" stroke="currentColor" stroke-width="1.2"/>
+              <circle cx="11.5" cy="8" r="1.5" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M4.5 5.5v5M6 4.5c2.2 0 2.5 3.5 4 3.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            </svg>
+            <span id="lbl-subcalls">Sub-calls</span>
+          </button>
+          <button class="tb-btn" id="btn-tokens" aria-pressed="true">
+            <svg class="tb-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M2.5 11.5L6 7.5l3 2.5 4.5-5.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span id="lbl-tokens">Tokens</span>
+          </button>
+          <button class="tb-btn" id="btn-bottlenecks" aria-pressed="false">
+            <svg class="tb-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M2.5 12.5h11M4 12.5V8.5M8 12.5V4M12 12.5V6.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+            </svg>
+            <span id="lbl-bottlenecks">Bottlenecks</span>
+          </button>
+          <button class="tb-btn" id="btn-mask-secrets" aria-pressed="false">
+            <svg class="tb-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="3.5" y="7.2" width="9" height="6" rx="1.3" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M5.5 7.2V5.3a2.5 2.5 0 0 1 5 0v1.9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            </svg>
+            <span id="lbl-mask-secrets">Secrets</span>
+          </button>
+          <div class="err-group" id="err-group" hidden>
+            <button class="tb-btn tb-err-pill" id="btn-errors" aria-pressed="false">
+              <span id="err-pill-label">0 errors</span>
+            </button>
+            <button class="tb-icon-only tb-err-step" id="btn-prev-err" aria-label="Previous error">‹</button>
+            <button class="tb-icon-only tb-err-step" id="btn-next-err" aria-label="Next error">›</button>
+          </div>
+          <button class="tb-btn tb-chip-active" id="btn-clear-tool" hidden>
+            <span id="tool-filter-label"></span>
+            <span>×</span>
+          </button>
+          <button class="tb-btn tb-chip-active" id="btn-clear-range" hidden>
+            <span id="range-label"></span>
+            <span>×</span>
+          </button>
+        </div>
+
+        <div class="toolbar-right">
+          <button class="tb-btn tb-follow" id="btn-follow" aria-pressed="true">
+            <span class="live-dot" id="live-dot"></span>
+            <span id="lbl-follow">Follow</span>
+          </button>
+          <div class="source-switch" id="source-switch" hidden>
+            <button class="src-btn active" data-source="all" id="src-all">All</button>
+            <button class="src-btn" data-source="app">App</button>
+            <button class="src-btn" data-source="cli">CLI</button>
+          </div>
+          <select id="session-select" class="session-select" aria-label="Session"></select>
+          <div class="export-wrap">
+            <button class="tb-icon-only" id="btn-export" aria-label="Export" aria-haspopup="menu" aria-expanded="false">
+              <svg class="tb-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 2.8v7.4M5.3 7.7L8 10.4l2.7-2.7M3 12.8h10" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <div class="export-menu" id="export-menu" role="menu" popover="manual" hidden>
+              <div class="export-menu-head" id="lbl-export-title">Export trajectory</div>
+              <button class="export-action" role="menuitem" data-export-action="download" data-export-mode="full" id="exp-md-full">Markdown · Full (diffs, outputs)</button>
+              <button class="export-action" role="menuitem" data-export-action="download" data-export-mode="summary" id="exp-md-summary">Markdown · Summary</button>
+              <button class="export-action" role="menuitem" data-export-action="copy" data-export-mode="full" id="exp-md-copy">Copy as Markdown</button>
+              <div class="export-sep"></div>
+              <label class="export-opt">
+                <input type="checkbox" id="chk-export-redact" checked />
+                <span id="lbl-export-redact">Redact secrets</span>
+              </label>
+              <label class="export-opt">
+                <input type="checkbox" id="chk-export-subagents" checked />
+                <span id="lbl-export-subagents">Include subagents</span>
+              </label>
+            </div>
+          </div>
+          <button class="tb-icon-only" id="btn-refresh" aria-label="Refresh">
+            <svg class="tb-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M13 8a5 5 0 1 1-1.3-3.4M13 3.2v2.4h-2.4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <div class="query-wrap" id="query-wrap">
+            <label class="search-box">
+              <svg class="tb-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.3" stroke="currentColor" stroke-width="1.25"/>
+                <path d="M10.4 10.4L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+              </svg>
+              <input id="search-input" class="search-input" type="search" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="query-suggest" aria-expanded="false" placeholder="Filter / Search (/)" aria-label="Filter or search trajectory" />
+              <span class="search-count" id="search-count" hidden></span>
+            </label>
+            <div class="query-suggest" id="query-suggest" role="listbox" hidden></div>
+          </div>
+        </div>
+      </div>
+      <div class="toolbar-sub" id="toolbar-sub" hidden>
+        <div class="toolbar-stats" id="toolbar-stats"></div>
+        <div class="query-chips-zone" id="query-chips-zone" hidden>
+          <div class="query-chips" id="query-chips"></div>
+          <span class="query-match-summary" id="query-match-summary"></span>
+        </div>
+      </div>
+    </header>
+
+    <section class="timeline-root" id="timeline-root" aria-label="Timeline">
+      <div class="timeline-plot" id="timeline-plot">
+        <div class="timeline-labels" aria-hidden="true">
+          <span id="lbl-lane-in">Input</span>
+          <span id="lbl-lane-model">Model</span>
+          <span id="lbl-lane-tools">Tools</span>
+        </div>
+        <div class="timeline-track" id="timeline-track" tabindex="0">
+          <div class="timeline-viewport" id="timeline-viewport" hidden></div>
+          <div class="timeline-selection" id="timeline-selection" hidden></div>
+          <div class="timeline-selection-edges" id="timeline-selection-edges" hidden></div>
+          <div class="timeline-boundaries" id="timeline-boundaries"></div>
+          <div class="timeline-lanes" id="timeline-lanes"></div>
+          <div class="timeline-axis" id="timeline-axis" hidden></div>
+          <div class="timeline-hover-line" id="timeline-hover-line" hidden></div>
+          <div class="timeline-empty" id="timeline-empty" hidden>No steps</div>
+        </div>
+      </div>
+      <div class="timeline-zoom" id="timeline-zoom" hidden>
+        <button class="tl-zoom-btn" id="btn-zoom-out" type="button" aria-label="Zoom out timeline">−</button>
+        <button class="tl-zoom-btn tl-zoom-reset" id="btn-zoom-reset" type="button" aria-label="Reset timeline zoom">1×</button>
+        <button class="tl-zoom-btn" id="btn-zoom-in" type="button" aria-label="Zoom in timeline">+</button>
+      </div>
+      <div class="timeline-tooltip" id="timeline-tooltip" hidden></div>
+    </section>
+
+    <section class="error-banner" id="error-banner" role="alert" hidden>
+      <span id="error-banner-text"></span>
+      <button class="tb-btn" id="btn-retry">Retry</button>
+    </section>
+
+    <section class="pending-banner" id="pending-banner" hidden>
+      <span class="pending-dot"></span>
+      <span id="pending-text"></span>
+    </section>
+
+    <section class="tokens-bar" id="tokens-bar" hidden>
+      <div class="tokens-row">
+        <div class="tokens-metrics" id="tokens-metrics"></div>
+        <div class="context-gauge" id="context-gauge">
+          <span class="ctx-label" id="ctx-label"></span>
+          <div class="ctx-track"><div class="ctx-fill" id="ctx-fill"></div></div>
+          <svg class="ctx-spark" id="ctx-spark" viewBox="0 0 80 18" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
+        <button class="tb-btn" id="btn-turn-metrics" aria-expanded="false">Per turn ▾</button>
+      </div>
+      <div class="turns-metrics-panel" id="turns-metrics-panel" hidden></div>
+    </section>
+
+    <section class="bottlenecks-bar" id="bottlenecks-bar" hidden>
+      <div class="bottlenecks-head">
+        <span class="bottlenecks-title" id="lbl-bn-title">Tool bottlenecks</span>
+        <span class="bottlenecks-hint" id="lbl-bn-hint">Click a tool to filter</span>
+      </div>
+      <div class="bottlenecks-grid" id="bottlenecks-grid"></div>
+    </section>
+
+    <section class="kind-filter-bar" id="kind-filter-bar" aria-label="Step type filters"></section>
+
+    <div class="split" id="split">
+      <div class="table-pane" id="table-pane">
+        <table class="ledger-table" id="ledger-table">
+          <colgroup>
+            <col class="col-event" />
+            <col class="col-content" />
+          </colgroup>
+          <tbody id="ledger-body"></tbody>
+        </table>
+        <div class="empty-state" id="empty-state" hidden>No steps found in this session.</div>
+      </div>
+
+      <div class="split-resizer" id="split-resizer" role="separator" aria-orientation="vertical" aria-label="Resize inspector" tabindex="0" hidden></div>
+
+      <aside class="inspector-pane" id="inspector-pane" hidden>
+        <div class="inspector-head">
+          <div class="inspector-title" id="inspector-title"></div>
+          <div class="inspector-actions">
+            <button class="tb-btn tb-file-open" id="btn-open-file" hidden>Open ↗</button>
+            <button class="tb-btn" id="btn-copy-detail">Copy</button>
+            <button class="tb-icon-only" id="btn-close-inspector" aria-label="Close">×</button>
+          </div>
+        </div>
+        <div class="inspector-body" id="inspector-body"></div>
+      </aside>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden>
+      <span id="toast-text"></span>
+      <button class="toast-undo" id="btn-toast-undo" hidden>Undo</button>
+    </div>
+  </div>
+
+  <script type="module" nonce="{{CSP_NONCE}}">
+{{EXT_APPS_SDK}}
+{{APP_SCRIPT}}
+  </script>
+</body>
+</html>

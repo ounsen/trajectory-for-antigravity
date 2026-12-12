@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run test suite
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Build trajectory.zip with top-level trajectory/ folder
+        run: |
+          python - <<'PY'
+          import zipfile
+          from pathlib import Path
+
+          root = Path(".")
+          include_paths = [
+              "LICENSE",
+              "README.md",
+              "plugin.json",
+              "mcp_config.json",
+              "pyproject.toml",
+              "assets",
+              "src",
+              "ui",
+              "vendor",
+          ]
+          out = Path("trajectory.zip")
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for rel in include_paths:
+                  p = root / rel
+                  if p.is_file():
+                      zf.write(p, f"trajectory/{rel}")
+                  elif p.is_dir():
+                      for f in sorted(p.rglob("*")):
+                          if f.is_file() and "__pycache__" not in f.parts and not f.name.endswith((".pyc", ".pyo")):
+                              zf.write(f, f"trajectory/{f.relative_to(root).as_posix()}")
+
+          with zipfile.ZipFile(out, "r") as zf:
+              names = zf.namelist()
+              assert "trajectory/plugin.json" in names
+              assert "trajectory/mcp_config.json" in names
+              assert "trajectory/src/discovery.py" in names
+              assert "trajectory/ui/js/app.js" in names
+              assert all(n.startswith("trajectory/") for n in names)
+              print(f"Built {out} with {len(names)} files ({out.stat().st_size} bytes)")
+          PY
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" trajectory.zip \
+            --title "Trajectory ${GITHUB_REF_NAME}" \
+            --generate-notes

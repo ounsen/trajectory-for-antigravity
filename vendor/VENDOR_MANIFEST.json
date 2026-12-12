@@ -1,0 +1,13 @@
+{
+  "bundle": "ext-apps.bundle.js",
+  "package": "@modelcontextprotocol/ext-apps",
+  "packageVersion": "2.0.4",
+  "protocolVersion": "2026-01-26",
+  "bundledPeers": {
+    "zod": "4.6.6"
+  },
+  "bytes": 541932,
+  "sha256": "f9e222cfe9c4556dbcd2e1bf62c13970bbd3ffed60ce68dd9ba62143a2d82b26",
+  "buildCommand": "npm install --no-save @modelcontextprotocol/ext-apps@2.0.4 && npx esbuild --bundle --format=esm --minify --platform=browser node_modules/@modelcontextprotocol/ext-apps/dist/src/app-with-deps.js --outfile=vendor/ext-apps.bundle.js",
+  "verifyCommand": "python -c \"import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('vendor/ext-apps.bundle.js').read_bytes()).hexdigest())\""
+}

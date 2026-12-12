@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "viewer": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--no-project",
+        "--python",
+        ">=3.12",
+        "--directory",
+        "${PLUGIN_ROOT}",
+        "python",
+        "-B",
+        "-m",
+        "src.server"
+      ],
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}
