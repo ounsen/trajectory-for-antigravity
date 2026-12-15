@@ -62,6 +62,7 @@ const state = {
   pendingSessionsRefresh: false,
   pollTimer: null,
   sessionsTimer: null,
+  freshnessTimer: null,
   scrollRaf: 0,
   dragRaf: 0,
   programmaticScroll: false,

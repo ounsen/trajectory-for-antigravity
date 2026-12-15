@@ -391,6 +391,54 @@ class TestSecurity(unittest.TestCase):
         self.assertNotIn("Proc-Type", dbl_crlf_pem)
         self.assertNotIn("MIIEowIBAAKCAQEA9876543210", dbl_crlf_pem)
 
+        indented_pem, c_ind = redact_secrets(
+            "-----BEGIN RSA PRIVATE KEY-----\n  Proc-Type: 4,ENCRYPTED\n  MIIEowIBAAKCAQEA1234567890abcdef\n  nextline1234567890\n  not base64 prose here"
+        )
+        self.assertEqual(c_ind, 1)
+        self.assertNotIn("MIIEowIBAAKCAQEA1234567890abcdef", indented_pem)
+        self.assertNotIn("nextline1234567890", indented_pem)
+        self.assertIn("not base64 prose here", indented_pem)
+
+        nested_1, c_n1 = redact_secrets('password=func(api_key="REAL_SECRET_123456")')
+        self.assertEqual(c_n1, 1)
+        self.assertNotIn("REAL_SECRET_123456", nested_1)
+
+        nested_2, c_n2 = redact_secrets('secret=get_cfg(password="MySuperSecret999")')
+        self.assertEqual(c_n2, 1)
+        self.assertNotIn("MySuperSecret999", nested_2)
+
+        nested_3, c_n3 = redact_secrets('password=func(api_key = "REAL_SECRET_SPACED")')
+        self.assertEqual(c_n3, 1)
+        self.assertNotIn("REAL_SECRET_SPACED", nested_3)
+
+        nested_4, c_n4 = redact_secrets(r'password=func(api_key=\"REAL_SECRET_ESCAPED\")')
+        self.assertEqual(c_n4, 1)
+        self.assertNotIn("REAL_SECRET_ESCAPED", nested_4)
+
+        nested_5, c_n5 = redact_secrets('password={api_key:"REAL_SECRET_BRACE"}')
+        self.assertEqual(c_n5, 1)
+        self.assertNotIn("REAL_SECRET_BRACE", nested_5)
+
+        b64_in_quotes, c_b64 = redact_secrets('"PASSWORD=YWJjZGVmZ2g="')
+        self.assertEqual(c_b64, 1)
+        self.assertNotIn("YWJjZGVmZ2g", b64_in_quotes)
+
+        pw_paren, c_pwp = redact_secrets("PASSWORD=mySecret(123456)")
+        self.assertEqual(c_pwp, 1)
+        self.assertNotIn("mySecret(123456)", pw_paren)
+
+        dotted_1, c_d1 = redact_secrets('password=self.api_key="REAL_SECRET_DOT1"')
+        self.assertEqual(c_d1, 1)
+        self.assertNotIn("REAL_SECRET_DOT1", dotted_1)
+
+        dotted_2, c_d2 = redact_secrets('token=cfg.auth.secret = "REAL_SECRET_DOT2"')
+        self.assertEqual(c_d2, 1)
+        self.assertNotIn("REAL_SECRET_DOT2", dotted_2)
+
+        dotted_val, c_dv = redact_secrets('"PASSWORD=abc123.def456="')
+        self.assertEqual(c_dv, 1)
+        self.assertNotIn("abc123.def456", dotted_val)
+
     def test_mask_secrets_propagates_to_trajectory_search_and_step_detail(self) -> None:
         cid = "99999999-9999-9999-9999-999999999999"
         long_tail = "TAILSECRET987654321"

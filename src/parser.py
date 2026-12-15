@@ -3,9 +3,10 @@ from __future__ import annotations
 import difflib
 import json
 import math
+import os
 import re
 from collections import OrderedDict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -41,14 +42,22 @@ _MAX_JSONL_CACHE = 128
 _MAX_SUMMARY_CACHE = 256
 _MAX_SUBAGENTS_CACHE = 256
 
-_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
+_DEFAULT_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
+    ("gemini", 512_000),
+    ("claude", 200_000),
+    ("gpt-5", 200_000),
+)
+_ABSOLUTE_MAX_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     ("gemini", 1_000_000),
     ("claude", 200_000),
     ("gpt-5", 200_000),
-    ("o1", 200_000),
-    ("o3", 200_000),
-    ("o4", 200_000),
 )
+_OPENAI_REASONING_RE = re.compile(r"(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9])")
+_CTX_INT_RE = re.compile(r"^\s*(\d+)\s*$")
+_CTX_UNIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kKmM])\s*$")
+_CTX_PCT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*%\s*$")
+_MIN_CONTEXT_OVERRIDE = 1_000
+_MAX_CONTEXT_OVERRIDE = 10_000_000
 
 
 def clear_parser_caches() -> None:
@@ -62,7 +71,7 @@ def _safe_int(val: Any, default: int = 0) -> int:
         return default
     try:
         return int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -94,8 +103,12 @@ def parse_ts(value: Any) -> float | None:
     if s.endswith("Z"):
         s = s[:-1] + "+00:00"
     try:
-        return datetime.fromisoformat(s).timestamp()
-    except ValueError:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        ts = dt.timestamp()
+        return ts if math.isfinite(ts) else None
+    except (ValueError, OSError, OverflowError):
         return None
 
 
@@ -136,7 +149,7 @@ def _unquote(value: Any) -> Any:
     if (s[0] == '"' and s[-1] == '"') or (s[0] in "[{" and s[-1] in "]}"):
         try:
             return json.loads(s, parse_constant=lambda _: None, parse_float=_safe_parse_float)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, ValueError):
             pass
     return s
 
@@ -321,7 +334,7 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
                     continue
                 try:
                     obj = json.loads(s, parse_constant=lambda _: None, parse_float=_safe_parse_float)
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, ValueError):
                     continue
                 if isinstance(obj, dict):
                     entries.append(obj)
@@ -446,18 +459,18 @@ def _pair_planner_tools(entries: list[dict[str, Any]]) -> dict[int, dict[str, An
             rem_t = [idx for idx in range(len(tool_calls)) if idx not in used_tc]
             rem_g = [idx for idx in range(len(generics)) if idx not in used_ge]
             if len(rem_t) > 1 and len(rem_g) > 1:
-                scored: list[tuple[int, int, int]] = []
+                scored: list[tuple[int, int, int, int]] = []
                 for g_idx in rem_g:
                     _, ge = generics[g_idx]
                     for t_idx in rem_t:
                         sc = _heuristic_pair_score(tool_calls[t_idx], ge)
                         if sc >= 4:
                             dist = abs(g_idx - t_idx)
-                            scored.append((sc, -dist, g_idx * 10000 + t_idx))
+                            scored.append((sc, -dist, -g_idx, -t_idx))
                 scored.sort(reverse=True)
-                for _, _, packed in scored:
-                    g_idx = packed // 10000
-                    t_idx = packed % 10000
+                for _, _, neg_g, neg_t in scored:
+                    g_idx = -neg_g
+                    t_idx = -neg_t
                     if g_idx in used_ge or t_idx in used_tc:
                         continue
                     step_idx = generics[g_idx][0]
@@ -609,14 +622,109 @@ def _count_entry_errors(
     return errs
 
 
-def _estimate_context_window(model: str | None) -> int:
+def _lookup_context_table(
+    model: str | None, table: tuple[tuple[str, int], ...], fallback: int
+) -> int:
+    m = (model or "").strip().lower()
+    if not m:
+        return fallback
+    for token, ctx_max in table:
+        if token in m:
+            return ctx_max
+    if _OPENAI_REASONING_RE.search(m):
+        return 200_000
+    return fallback
+
+
+def _native_context_window(model: str | None) -> int:
     m = (model or "").strip().lower()
     if not m:
         return 128_000
-    for token, ctx_max in _CONTEXT_WINDOWS:
-        if token in m:
-            return ctx_max
-    return 128_000
+    if "gemini" in m and "neon" in m:
+        return 512_000
+    return _lookup_context_table(m, _ABSOLUTE_MAX_CONTEXT_WINDOWS, 128_000)
+
+
+def _parse_context_limit_override(
+    raw: str | None,
+    base_window: int,
+    max_window: int | None = None,
+) -> int | None:
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s or len(s) > 32:
+        return None
+    parsed: int | None = None
+    m_pct = _CTX_PCT_RE.match(s)
+    if m_pct:
+        try:
+            pct = float(m_pct.group(1))
+        except ValueError:
+            return None
+        if not math.isfinite(pct) or pct <= 0.0 or pct > 100.0:
+            return None
+        val = base_window * (pct / 100.0)
+        if not math.isfinite(val):
+            return None
+        parsed = int(round(val))
+    else:
+        m_unit = _CTX_UNIT_RE.match(s)
+        if m_unit:
+            try:
+                num = float(m_unit.group(1))
+            except ValueError:
+                return None
+            if not math.isfinite(num) or num <= 0.0:
+                return None
+            mult = 1_000.0 if m_unit.group(2).lower() == "k" else 1_000_000.0
+            val = num * mult
+            if not math.isfinite(val):
+                return None
+            parsed = int(round(val))
+        else:
+            m_int = _CTX_INT_RE.match(s)
+            if not m_int:
+                return None
+            try:
+                parsed = int(m_int.group(1))
+            except ValueError:
+                return None
+    if parsed is None or parsed < _MIN_CONTEXT_OVERRIDE or parsed > _MAX_CONTEXT_OVERRIDE:
+        return None
+    if max_window is not None and parsed > max_window:
+        return max_window
+    return parsed
+
+
+def _context_env_signature() -> tuple[str, str]:
+    return (
+        os.environ.get("TRAJECTORY_CONTEXT_LIMIT", "").strip(),
+        os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE", "").strip(),
+    )
+
+
+def _resolve_context_window(model: str | None) -> tuple[int, str]:
+    default_limit = _lookup_context_table(model, _DEFAULT_CONTEXT_WINDOWS, 128_000)
+    native_base = _native_context_window(model)
+    abs_cap = _lookup_context_table(model, _ABSOLUTE_MAX_CONTEXT_WINDOWS, 0)
+    max_for_agy = abs_cap if abs_cap > 0 else None
+
+    traj_raw, agy_raw = _context_env_signature()
+    if traj_raw:
+        parsed = _parse_context_limit_override(traj_raw, base_window=native_base, max_window=None)
+        if parsed is not None:
+            return parsed, "TRAJECTORY_CONTEXT_LIMIT"
+    if agy_raw:
+        parsed = _parse_context_limit_override(agy_raw, base_window=native_base, max_window=max_for_agy)
+        if parsed is not None:
+            return parsed, "AGY_CLI_AUTO_COMPACT_OVERRIDE"
+    return default_limit, "default"
+
+
+def _estimate_context_window(model: str | None) -> int:
+    limit, _ = _resolve_context_window(model)
+    return limit
 
 
 def _format_pending_tool_label(tool_call: dict[str, Any]) -> tuple[str, bool]:

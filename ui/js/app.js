@@ -1,6 +1,6 @@
 const { App, applyDocumentTheme, applyHostStyleVariables, McpUiOpenLinkResultSchema } = __EXT_APPS;
 
-const app = new App({ name: "Trajectory", version: "0.1.0" }, {});
+const app = new App({ name: "Trajectory", version: "0.2.0" }, {});
 
 function showToast(msg, undoFn = null) {
   const node = el("toast");
@@ -143,27 +143,40 @@ function isNearBottom() {
 function invalidateLiveCaches(traj) {
   const rows = traj?.rows || [];
   let selectedNeedsReload = null;
+  const visitedSubs = new Set(traj?.conversation_id ? [traj.conversation_id] : []);
 
-  for (const row of rows) {
-    const key = `${row.conversation_id}:${row.step_index}`;
-    const cached = state.stepDetails.get(key);
-    if (cached && (cached.status === "RUNNING" || row.status === "RUNNING" || !cached.found)) {
-      state.stepDetails.delete(key);
-      if (state.selectedRowId === row.id) {
-        selectedNeedsReload = row;
+  const walkRows = (rowList, depth) => {
+    for (const row of rowList) {
+      const key = `${row.conversation_id}:${row.step_index}`;
+      const cached = state.stepDetails.get(key);
+      if (cached && (cached.status === "RUNNING" || row.status === "RUNNING" || !cached.found)) {
+        state.stepDetails.delete(key);
+        if (state.selectedRowId === row.id) {
+          selectedNeedsReload = row;
+        }
       }
-    }
-    if (row.kind === "subtool" && Array.isArray(row.subagents)) {
-      for (const sub of row.subagents) {
-        const subCid = sub.conversation_id;
-        const prevSteps = state.subagentSteps.get(subCid);
-        if (state.expandedSubagents.has(subCid) && (prevSteps !== sub.steps_count || traj.is_live)) {
-          state.subagentSteps.set(subCid, sub.steps_count);
-          ensureSubagentRows(subCid, true);
+      if (depth < 5 && row.kind === "subtool") {
+        for (const sub of getRowSubagents(row)) {
+          const subCid = sub.conversation_id;
+          if (!subCid || visitedSubs.has(subCid)) continue;
+          visitedSubs.add(subCid);
+          const prevSteps = state.subagentSteps.get(subCid);
+          if (state.expandedSubagents.has(subCid)) {
+            if (prevSteps !== sub.steps_count || traj.is_live) {
+              state.subagentSteps.set(subCid, sub.steps_count);
+              ensureSubagentRows(subCid, true);
+            }
+            const nestedRows = state.subagentRows.get(subCid);
+            if (nestedRows?.length) {
+              walkRows(nestedRows, depth + 1);
+            }
+          }
         }
       }
     }
-  }
+  };
+
+  walkRows(rows, 0);
   if (selectedNeedsReload) {
     state.lastInspectorKey = "";
     ensureStepDetail(selectedNeedsReload.conversation_id, selectedNeedsReload.step_index, true);
@@ -173,13 +186,19 @@ function invalidateLiveCaches(traj) {
 function ingestTrajectory(payload) {
   if (!payload) return;
   if (payload.unchanged) {
-    if (state.trajectory && typeof payload.is_live === "boolean") {
-      const changedLive = state.trajectory.is_live !== payload.is_live;
-      state.trajectory.is_live = payload.is_live;
-      if (changedLive) {
+    if (state.trajectory) {
+      let needsToolbar = false;
+      if (typeof payload.is_live === "boolean" && state.trajectory.is_live !== payload.is_live) {
+        state.trajectory.is_live = payload.is_live;
         el("live-dot").classList.toggle("live", Boolean(state.trajectory.is_live && state.autoFollow));
       }
+      if (payload.pending_stale && state.trajectory.pending_action) {
+        state.trajectory.pending_action = null;
+        needsToolbar = true;
+      }
+      if (needsToolbar) renderToolbar();
     }
+    updateCacheFreshnessUi();
     return;
   }
 
@@ -421,6 +440,7 @@ function scheduleServerSearch() {
       }
       const map = new Map();
       const autoExpand = new Set();
+      let autoExpandChains = 0;
       for (const m of res?.matches || []) {
         map.set(m.row_id, m);
         if (m.parent_row_id && !map.has(m.parent_row_id)) {
@@ -431,8 +451,16 @@ function scheduleServerSearch() {
             map.set(ancRowId, { ...m, via_subagent: true });
           }
         }
-        for (const anc of m.ancestor_subagent_ids || []) {
-          if (autoExpand.size < 3) autoExpand.add(anc);
+        const ancSubs = (m.ancestor_subagent_ids || []).filter(Boolean);
+        if (ancSubs.length && autoExpandChains < 3) {
+          let addedAny = false;
+          for (const anc of ancSubs) {
+            if (!autoExpand.has(anc)) {
+              autoExpand.add(anc);
+              addedAny = true;
+            }
+          }
+          if (addedAny) autoExpandChains += 1;
         }
       }
       state.serverSearchMatches = map;
@@ -480,14 +508,19 @@ function pushNavHistory() {
   el("btn-nav-fwd").disabled = state.navPos >= state.navHistory.length - 1;
 }
 
+function expandTurn(turn) {
+  if (turn === undefined || turn === null) return false;
+  const hadTurn = state.collapsedTurns.delete(turn);
+  const hadCalls = state.collapsedCallTurns.delete(turn);
+  if (!hadTurn && !hadCalls) return false;
+  state.turnsExpanded = state.collapsedTurns.size === 0;
+  state.callsExpanded = state.collapsedCallTurns.size === 0;
+  return true;
+}
+
 function revealRowForNavigation(row) {
   if (!row) return;
-  if (row.turn !== undefined && row.turn !== null) {
-    state.collapsedTurns.delete(row.turn);
-    state.collapsedCallTurns.delete(row.turn);
-    state.turnsExpanded = state.collapsedTurns.size === 0;
-    state.callsExpanded = state.collapsedCallTurns.size === 0;
-  }
+  expandTurn(row.turn);
   const rootCid = state.trajectory?.conversation_id;
   if (rootCid && row.conversation_id && row.conversation_id !== rootCid) {
     state.expandedSubagents.add(row.conversation_id);
@@ -495,8 +528,7 @@ function revealRowForNavigation(row) {
       if (parentRow.kind !== "subtool") continue;
       const subs = getRowSubagents(parentRow);
       if (subs.some((s) => s.conversation_id === row.conversation_id)) {
-        state.collapsedTurns.delete(parentRow.turn);
-        state.collapsedCallTurns.delete(parentRow.turn);
+        expandTurn(parentRow.turn);
       }
     }
   }
@@ -547,8 +579,7 @@ function jumpError(direction) {
   const idx = errRows.findIndex((r) => r.id === state.selectedRowId);
   const nextIdx = idx === -1 ? (direction > 0 ? 0 : errRows.length - 1) : (idx + direction + errRows.length) % errRows.length;
   const target = errRows[nextIdx];
-  state.collapsedTurns.delete(target.turn);
-  state.collapsedCallTurns.delete(target.turn);
+  if (expandTurn(target.turn)) renderToolbar();
   selectRow(target.id, target.conversation_id, target.step_index, true, false);
 }
 
@@ -1135,9 +1166,11 @@ el("btn-copy-detail").addEventListener("click", async () => {
   const txt = getInspectorCopyText(row, det);
   const ok = await copyTextReliable(txt);
   if (ok) {
-    el("btn-copy-detail").textContent = t("copied");
-    setTimeout(() => {
-      el("btn-copy-detail").textContent = t("copy");
+    const btn = el("btn-copy-detail");
+    btn.textContent = t("copied");
+    clearTimeout(btn._copyTid);
+    btn._copyTid = setTimeout(() => {
+      btn.textContent = t("copy");
     }, 1200);
   }
 });
@@ -1200,6 +1233,36 @@ track.addEventListener(
   { passive: false }
 );
 
+function cancelTimelineInteraction() {
+  const pd = state.pointerDown;
+  const wasDragging = state.dragging;
+  const wasPanning = state.panning;
+  const hadDragRaf = Boolean(state.dragRaf);
+  state.pointerDown = null;
+  state.dragging = false;
+  state.panning = false;
+  track.classList.remove("is-panning");
+  if (state.dragRaf) {
+    cancelAnimationFrame(state.dragRaf);
+    state.dragRaf = 0;
+  }
+  if (pd) {
+    try {
+      if (track.hasPointerCapture(pd.id)) track.releasePointerCapture(pd.id);
+    } catch {
+    }
+    if (wasDragging && pd.mode === "range") {
+      state.rangeStart = pd.prevRangeStart;
+      state.rangeEnd = pd.prevRangeEnd;
+      updateTimelineSelectionOverlay();
+      renderToolbar();
+    } else if (wasPanning && hadDragRaf) {
+      renderTimeline();
+    }
+  }
+  if (!state.pollTimer && !document.hidden) scheduleNextPoll();
+}
+
 track.addEventListener("pointermove", (ev) => {
   const ratio = trackRatio(ev);
   hoverLine.style.left = `${(ratio * 100).toFixed(3)}%`;
@@ -1208,14 +1271,7 @@ track.addEventListener("pointermove", (ev) => {
   if (state.pointerDown) {
     const heldButtons = state.pointerDown.mode === "pan" ? (ev.buttons & 5) : (ev.buttons & 1);
     if (!heldButtons) {
-      state.pointerDown = null;
-      state.dragging = false;
-      state.panning = false;
-      track.classList.remove("is-panning");
-      if (state.dragRaf) {
-        cancelAnimationFrame(state.dragRaf);
-        state.dragRaf = 0;
-      }
+      cancelTimelineInteraction();
     } else if (state.pointerDown.mode === "pan") {
       const movedPx = Math.abs(ev.clientX - state.pointerDown.clientX);
       if (!state.panning && movedPx >= 3) {
@@ -1291,6 +1347,8 @@ track.addEventListener("pointerdown", (ev) => {
     startRatio,
     anchorGlobal: ratioToGlobal(startRatio),
     startPan: state.timelinePan,
+    prevRangeStart: state.rangeStart,
+    prevRangeEnd: state.rangeEnd,
     clientX: ev.clientX,
     clientY: ev.clientY,
     hitRowId: hit?.dataset.rowId || null,
@@ -1350,23 +1408,14 @@ track.addEventListener("pointerup", (ev) => {
   if (hitRowId) {
     const row = findRowById(hitRowId);
     if (row) {
-      state.collapsedTurns.delete(row.turn);
-      state.collapsedCallTurns.delete(row.turn);
+      if (expandTurn(row.turn)) renderToolbar();
       selectRow(row.id, row.conversation_id, row.step_index, true, false);
     }
   }
 });
 
 track.addEventListener("pointercancel", () => {
-  state.pointerDown = null;
-  state.dragging = false;
-  state.panning = false;
-  track.classList.remove("is-panning");
-  if (state.dragRaf) {
-    cancelAnimationFrame(state.dragRaf);
-    state.dragRaf = 0;
-  }
-  if (!state.pollTimer && !document.hidden) scheduleNextPoll();
+  cancelTimelineInteraction();
 });
 
 track.addEventListener("dblclick", () => {
@@ -1416,8 +1465,7 @@ track.addEventListener("keydown", (ev) => {
     const sp = state.spanLayout[nextIdx];
     const row = sp ? findRowById(sp.row_id) : null;
     if (row) {
-      state.collapsedTurns.delete(row.turn);
-      state.collapsedCallTurns.delete(row.turn);
+      if (expandTurn(row.turn)) renderToolbar();
       selectRow(row.id, row.conversation_id, row.step_index, true, false);
     }
   } else if ((ev.key === "Escape" || ev.key === "Backspace") && getRangeBounds()) {
@@ -1495,7 +1543,8 @@ document.addEventListener("click", (ev) => {
       copyTextReliable(txt).then((ok) => {
         if (ok) {
           copyInline.textContent = t("copied");
-          setTimeout(() => {
+          clearTimeout(copyInline._copyTid);
+          copyInline._copyTid = setTimeout(() => {
             copyInline.textContent = t("copy");
           }, 1200);
         }
@@ -1659,6 +1708,7 @@ window.addEventListener("resize", () => {
 
 function resumePolling() {
   if (document.hidden) return;
+  updateCacheFreshnessUi();
   state.idleTicks = 0;
   refreshTrajectory();
 }
@@ -1707,6 +1757,11 @@ async function initConnection() {
       state.sessionsTimer = setInterval(() => {
         if (!document.hidden) refreshSessions(false);
       }, 30_000);
+    }
+    if (!state.freshnessTimer) {
+      state.freshnessTimer = setInterval(() => {
+        if (!document.hidden) updateCacheFreshnessUi();
+      }, 15_000);
     }
   } catch (err) {
     setErrorBanner(`${t("errConnect")} (${err.message || err})`);

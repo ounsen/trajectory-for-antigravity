@@ -54,6 +54,7 @@ _LABELS = {
         "turns": "Tours",
         "steps": "Étapes",
         "errors": "Erreurs",
+        "error_singular": "erreur",
         "tokens": "Tokens",
         "cache": "Cache",
         "turn": "Tour",
@@ -87,6 +88,7 @@ _LABELS = {
         "turns": "Turns",
         "steps": "Steps",
         "errors": "Errors",
+        "error_singular": "error",
         "tokens": "Tokens",
         "cache": "Cache",
         "turn": "Turn",
@@ -235,7 +237,8 @@ def _render_markdown_rows(
             if row["kind"] == "subtool" and row.get("child_steps") is not None:
                 res_text = f"{row['child_steps']} {labels['steps'].lower()}"
                 if row.get("child_errors"):
-                    res_text += f" · {row['child_errors']} {labels['errors'].lower()}"
+                    err_word = labels["error_singular"] if row["child_errors"] == 1 else labels["errors"].lower()
+                    res_text += f" · {row['child_errors']} {err_word}"
             lines.append(
                 f"- **[{badge}]** `{row.get('tool_name') or 'tool'}`{dur}{extra}{err_tag} {row.get('args_preview') or ''} → {res_text}"
             )
@@ -339,15 +342,21 @@ def _render_markdown_rows(
 def _initial_title_redacted_count(traj: dict[str, Any], step_filter: set[int] | None, redact: bool) -> int:
     if not redact:
         return 0
+    total = 0
     title_count = int(traj.get("title_redacted_count") or 0)
-    if not title_count:
-        return 0
-    if traj.get("title_from_annotation"):
-        return title_count
-    title_step = traj.get("title_source_step")
-    if step_filter is not None and (title_step is None or title_step not in step_filter):
-        return title_count
-    return 0
+    if title_count:
+        if traj.get("title_from_annotation"):
+            total += title_count
+        else:
+            title_step = traj.get("title_source_step")
+            if step_filter is not None and (title_step is None or title_step not in step_filter):
+                total += title_count
+    model_count = int(traj.get("model_redacted_count") or 0)
+    if model_count and step_filter is not None:
+        model_step = traj.get("model_source_step")
+        if model_step is None or model_step not in step_filter:
+            total += model_count
+    return total
 
 
 def _build_markdown(
@@ -361,7 +370,8 @@ def _build_markdown(
     labels = _LABELS["fr" if str(lang).strip().lower().startswith("fr") else "en"]
     colon = labels["colon"]
     traj = build_trajectory(cid, check_file_exists=False, mask_secrets=redact)
-    title = traj.get("title") or labels["untitled"]
+    raw_title = traj.get("title") or labels["untitled"]
+    title = re.sub(r"[\r\n]+", " ", raw_title).strip() or labels["untitled"]
     model = traj.get("model") or labels["unknown"]
     tsum = traj.get("token_summary") or {}
     step_filter = set(step_indices) if step_indices is not None else None
@@ -413,7 +423,10 @@ def _build_markdown(
         redacted_count = redaction_acc[0] + extra_count
         if redacted_count:
             note = labels["redacted_note"].format(n=redacted_count)
-            raw_md = raw_md.replace(header[1], f"{header[1]} | {note}", 1)
+            md_lines = raw_md.split("\n", 2)
+            if len(md_lines) >= 2:
+                md_lines[1] = f"{md_lines[1]} | {note}"
+                raw_md = "\n".join(md_lines)
     capped, truncated = _cap_utf8(raw_md, MAX_EXPORT_BYTES, labels["truncated"])
     return title, capped, redacted_count, truncated
 
@@ -494,7 +507,7 @@ def _read_json_file_safe(path: Path, base_dir: Path | None = None) -> dict[str, 
             return None
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
         return data if isinstance(data, dict) else None
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, ValueError):
         return None
 
 

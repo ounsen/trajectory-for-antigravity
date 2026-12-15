@@ -6,7 +6,7 @@
 
 **Instrument-grade trajectory debugger & execution auditor for Google Antigravity — inspired by DeepSeek Harness's Trajectory view.**
 
-[![Version](https://img.shields.io/badge/version-0.1.0-2563eb?style=flat-square)](plugin.json)
+[![Version](https://img.shields.io/badge/version-0.2.0-2563eb?style=flat-square)](plugin.json)
 [![License](https://img.shields.io/badge/license-MIT-12b76a?style=flat-square)](LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/Python%20deps-0%20PyPI%20packages-10b981?style=flat-square)](#security--supply-chain)
 [![MCP App](https://img.shields.io/badge/architecture-MCP%20App%20%28ext--apps%29%20%C2%B7%20Zero%20CDP-6366f1?style=flat-square)](#architecture)
@@ -41,7 +41,7 @@ Inspired by the **Trajectory** view in **DeepSeek Harness**, **Trajectory** is a
 ### Timeline & Execution Ledger
 - **3-lane timeline with 3 scale modes + Real-time zoom & pan** — `Duration`, `Real-time` (actual timestamps, stacked parallel sub-lanes, graduated time axis, mouse-wheel cursor zoom up to `5k×`, `Shift+drag` / middle-drag panning, and `+`/`-`/`1×` buttons for multi-day sessions), and `Equal`, with turn boundaries, dashed crosshair + tooltip, live scroll viewport sync, click-to-jump, keyboard navigation, and drag-to-select range filtering.
 - **Virtualized 30 px execution ledger** — automatically switches to windowed DOM rendering on long sessions (200+ to 5,000+ steps) while keeping `HH:MM:SS` timestamps, status dots (`ok` / `error` / animated `running`), 2 px left error/selection rail, inline proportional duration bars, shell `exit` status pills (`run_command`, `bash`, `pwsh`), and recursive exploration of `invoke_subagent`, `/swarm` workers, and `run_workflow` runs instant and stutter-free.
-- **Session stats & navigation history** — live step/tool/error/duration counters, `← →` visit history (`Alt+←` / `Alt+→`), and `Tokens / Cache % / Context window` gauge with per-turn breakdown and compaction (`CHECKPOINT`) sparkline.
+- **Session stats & navigation history** — live step/tool/error/duration counters, `← →` visit history (`Alt+←` / `Alt+→`), and `Tokens / Cache % / Context window` gauge with live best-effort cache freshness indicator (`warm` / `uncertain` / `cold` / `compacted` + last-call hit tooltip), per-turn breakdown, `512K` default Gemini compaction ceiling (honoring `AGY_CLI_AUTO_COMPACT_OVERRIDE` and `TRAJECTORY_CONTEXT_LIMIT`), and compaction (`CHECKPOINT`) sparkline.
 
 ### Composable Query Bar & Full-Text Server Search
 - **Structured filters + free-text search** — combine `tool:`, `kind:`, `status:`, `turn:`, `step:`, `ms:`, `exit:`, `args:`, `result:`, `error:`, negation (`-`), alternation (`|`), wildcards (`*`), and quoted phrases (`"..."`).
@@ -89,7 +89,7 @@ Zero PyPI packages, zero npm packages, zero build step — the Python stdlib ser
 
 ```text
 trajectory/
-├── plugin.json                # Antigravity plugin manifest (v0.1.0)
+├── plugin.json                # Antigravity plugin manifest (v0.2.0)
 ├── mcp_config.json            # stdio MCP server ("viewer") via uv + python -B
 ├── src/                       # Pure Python 3.12+ stdlib MCP App backend
 │   ├── server.py              # JSON-RPC 2.0 loop, tool/resource schemas, strict validation

@@ -1041,6 +1041,54 @@ body {
   color: var(--c-ok);
 }
 
+.cache-fresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  border: 0.5px solid transparent;
+}
+
+.cache-fresh::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+
+.cache-fresh.is-warm {
+  color: var(--c-ok);
+  background: var(--c-ok-bg);
+  border-color: color-mix(in srgb, var(--c-ok) 30%, transparent);
+}
+
+.cache-fresh.is-uncertain {
+  color: var(--c-warn);
+  background: var(--c-warn-bg);
+  border-color: color-mix(in srgb, var(--c-warn) 32%, transparent);
+}
+
+.cache-fresh.is-cold {
+  color: var(--fg-3);
+  background: var(--bg-3);
+  border-color: var(--bd-2);
+}
+
+.cache-fresh.is-compacted {
+  color: var(--c-context-fg);
+  background: var(--c-context-bg);
+  border-color: color-mix(in srgb, var(--c-context-fg) 30%, transparent);
+}
+
 .context-gauge {
   display: inline-flex;
   align-items: center;

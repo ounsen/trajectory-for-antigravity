@@ -63,6 +63,30 @@ function fmtTokens(n) {
   return String(v);
 }
 
+function fmtRelativeAge(seconds, dayUnit = "d") {
+  const n = Number(seconds);
+  if (!Number.isFinite(n)) return "";
+  const s = Math.max(0, Math.floor(n));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}${dayUnit || "d"}`;
+}
+
+function classifyCacheFreshness(lastModelTs, nowMs, compactedPending = false) {
+  const now = nowMs === undefined ? Date.now() : nowMs;
+  const tsNum = Number(lastModelTs);
+  const hasTs = lastModelTs !== null && lastModelTs !== undefined && Number.isFinite(tsNum) && tsNum > 0;
+  const ageSec = hasTs ? Math.max(0, Math.floor(now / 1000 - tsNum)) : null;
+  if (compactedPending) {
+    return { state: "compacted", ageSec };
+  }
+  if (!hasTs) return null;
+  if (ageSec < 180) return { state: "warm", ageSec };
+  if (ageSec < 1800) return { state: "uncertain", ageSec };
+  return { state: "cold", ageSec };
+}
+
 function fmtClockTime(createdAt, startTs) {
   let d = null;
   if (createdAt) {

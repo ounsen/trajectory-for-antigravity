@@ -114,8 +114,14 @@ class TestTrajectory(unittest.TestCase):
                 self.assertEqual(tsum["cache_read_tokens"], 3000)
                 self.assertEqual(tsum["output_tokens"], 120)
                 self.assertEqual(tsum["cache_hit_pct"], 75.0)
+                self.assertEqual(tsum["last_cache_hit_pct"], 75.0)
+                self.assertEqual(tsum["last_input_tokens"], 1000)
+                self.assertEqual(tsum["last_cache_read_tokens"], 3000)
+                self.assertIsNotNone(tsum["last_model_ts"])
                 self.assertEqual(tsum["context_peak_tokens"], 4000)
-                self.assertEqual(tsum["context_window_max"], 1_000_000)
+                self.assertEqual(tsum["context_window_max"], 512_000)
+                self.assertEqual(tsum["context_limit_source"], "default")
+                self.assertFalse(tsum["context_compacted_pending"])
                 self.assertNotIn("estimated_cost_usd", tsum)
                 self.assertNotIn("cost_usd", traj["turns"][0])
                 asst_row = next(r for r in traj["rows"] if r["kind"] == "assistant")
@@ -420,6 +426,202 @@ class TestTrajectory(unittest.TestCase):
                 os.utime(tp_stale, (1_700_000_000.0, 1_700_000_000.0))
                 traj_stale = trajectory.build_trajectory("63636363-6363-6363-6363-636363636363", check_file_exists=False)
                 self.assertIsNone(traj_stale["pending_action"])
+
+    def test_context_window_overrides_checkpoint_tokens_and_cache_freshness(self) -> None:
+        clean_env = {"TRAJECTORY_CONTEXT_LIMIT": "", "AGY_CLI_AUTO_COMPACT_OVERRIDE": ""}
+        with mock.patch.dict(os.environ, clean_env):
+            self.assertEqual(trajectory._resolve_context_window("gemini-4-neon-xhigh"), (512_000, "default"))
+            self.assertEqual(trajectory._resolve_context_window("gemini-4-carbon-high"), (512_000, "default"))
+            self.assertEqual(trajectory._resolve_context_window("claude-opus-4-6"), (200_000, "default"))
+            self.assertEqual(trajectory._resolve_context_window(""), (128_000, "default"))
+
+        with mock.patch.dict(os.environ, {"TRAJECTORY_CONTEXT_LIMIT": "", "AGY_CLI_AUTO_COMPACT_OVERRIDE": "800K"}):
+            self.assertEqual(trajectory._resolve_context_window("gemini-4-neon-high"), (800_000, "AGY_CLI_AUTO_COMPACT_OVERRIDE"))
+            self.assertEqual(trajectory._resolve_context_window("claude-sonnet"), (200_000, "AGY_CLI_AUTO_COMPACT_OVERRIDE"))
+
+        with mock.patch.dict(os.environ, {"TRAJECTORY_CONTEXT_LIMIT": "", "AGY_CLI_AUTO_COMPACT_OVERRIDE": "0.75M"}):
+            self.assertEqual(trajectory._resolve_context_window("gemini-4-carbon"), (750_000, "AGY_CLI_AUTO_COMPACT_OVERRIDE"))
+
+        with mock.patch.dict(os.environ, {"TRAJECTORY_CONTEXT_LIMIT": "", "AGY_CLI_AUTO_COMPACT_OVERRIDE": "700000"}):
+            self.assertEqual(trajectory._resolve_context_window("gemini-4-hydrogen"), (700_000, "AGY_CLI_AUTO_COMPACT_OVERRIDE"))
+
+        with mock.patch.dict(os.environ, {"TRAJECTORY_CONTEXT_LIMIT": "", "AGY_CLI_AUTO_COMPACT_OVERRIDE": "80%"}):
+            self.assertEqual(trajectory._resolve_context_window("gemini-4-neon-xhigh"), (409_600, "AGY_CLI_AUTO_COMPACT_OVERRIDE"))
+            self.assertEqual(trajectory._resolve_context_window("gemini-4-carbon"), (800_000, "AGY_CLI_AUTO_COMPACT_OVERRIDE"))
+
+        for bad in ("abc", "-500", "0%", "150%", "500", "999999999", "1e309", "9" * 40):
+            with mock.patch.dict(os.environ, {"TRAJECTORY_CONTEXT_LIMIT": "", "AGY_CLI_AUTO_COMPACT_OVERRIDE": bad}):
+                self.assertEqual(trajectory._resolve_context_window("gemini-4-neon"), (512_000, "default"))
+
+        with mock.patch.dict(os.environ, {"TRAJECTORY_CONTEXT_LIMIT": "1M", "AGY_CLI_AUTO_COMPACT_OVERRIDE": "400K"}):
+            self.assertEqual(trajectory._resolve_context_window("claude-sonnet"), (1_000_000, "TRAJECTORY_CONTEXT_LIMIT"))
+
+        with mock.patch.dict(os.environ, {"TRAJECTORY_CONTEXT_LIMIT": "bad", "AGY_CLI_AUTO_COMPACT_OVERRIDE": "600K"}):
+            self.assertEqual(trajectory._resolve_context_window("gemini-4-neon"), (600_000, "AGY_CLI_AUTO_COMPACT_OVERRIDE"))
+
+        cid = "70707070-7070-7070-7070-707070707070"
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            tp = brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            _write_jsonl(
+                tp,
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-08T10:00:00Z", "content": "<USER_REQUEST>Long session</USER_REQUEST>"},
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": "2026-12-08T10:00:01Z",
+                        "completed_at": "2026-12-08T10:00:11Z",
+                        "model": "gemini-4-neon-xhigh",
+                        "input_tokens": 40_000,
+                        "cache_read_tokens": 600_000,
+                        "output_tokens": 500,
+                    },
+                    {
+                        "step_index": 2,
+                        "type": "CHECKPOINT",
+                        "created_at": "2026-12-08T10:05:00Z",
+                        "input_tokens": 400_000,
+                        "cache_read_tokens": 0,
+                        "output_tokens": 4_000,
+                        "content": "Compacted summary",
+                    },
+                ],
+            )
+            base_env = {"TRAJECTORY_BRAIN_DIR": str(brain), "TRAJECTORY_CONTEXT_LIMIT": "", "AGY_CLI_AUTO_COMPACT_OVERRIDE": ""}
+            with mock.patch.dict(os.environ, base_env):
+                t1 = trajectory.build_trajectory(cid, check_file_exists=False)
+                ts1 = t1["token_summary"]
+                self.assertEqual(ts1["context_window_max"], 512_000)
+                self.assertEqual(ts1["context_current_tokens"], 640_000)
+                self.assertEqual(ts1["context_pct"], 125.0)
+                self.assertTrue(ts1["context_compacted_pending"])
+                self.assertEqual(ts1["input_tokens"], 440_000)
+                self.assertEqual(ts1["cache_read_tokens"], 600_000)
+                self.assertEqual(ts1["output_tokens"], 4_500)
+                self.assertEqual(ts1["last_cache_hit_pct"], 93.8)
+                self.assertEqual(t1["turns"][0]["input_tokens"], 440_000)
+                self.assertEqual(t1["turns"][0]["output_tokens"], 4_500)
+
+            with mock.patch.dict(os.environ, {**base_env, "AGY_CLI_AUTO_COMPACT_OVERRIDE": "1M"}):
+                t2 = trajectory.build_trajectory(cid, check_file_exists=False)
+                self.assertNotEqual(t1["etag"], t2["etag"])
+                self.assertEqual(t2["token_summary"]["context_window_max"], 1_000_000)
+                self.assertEqual(t2["token_summary"]["context_limit_source"], "AGY_CLI_AUTO_COMPACT_OVERRIDE")
+                self.assertEqual(t2["token_summary"]["context_pct"], 64.0)
+
+            _write_jsonl(
+                tp,
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-08T10:00:00Z", "content": "<USER_REQUEST>Long session</USER_REQUEST>"},
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": "2026-12-08T10:00:01Z",
+                        "model": "gemini-4-neon-xhigh",
+                        "input_tokens": 10_000,
+                        "cache_read_tokens": 90_000,
+                        "output_tokens": 100,
+                    },
+                    {"step_index": 2, "type": "CHECKPOINT", "created_at": "2026-12-12T10:00:00Z", "content": "Compacted"},
+                    {
+                        "step_index": 3,
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": "2026-12-12T10:05:00Z",
+                        "model": "gemini-4-neon-xhigh",
+                        "input_tokens": 30_000,
+                        "cache_read_tokens": -50,
+                        "output_tokens": 200,
+                    },
+                ],
+            )
+            with mock.patch.dict(os.environ, base_env):
+                t3 = trajectory.build_trajectory(cid, check_file_exists=False)
+                ts3 = t3["token_summary"]
+                self.assertFalse(ts3["context_compacted_pending"])
+                self.assertEqual(ts3["last_cache_read_tokens"], 0)
+                self.assertEqual(ts3["last_input_tokens"], 30_000)
+                self.assertEqual(ts3["last_cache_hit_pct"], 0.0)
+                self.assertGreater(ts3["cache_hit_pct"], 60.0)
+                self.assertEqual(ts3["context_current_tokens"], 30_000)
+
+    def test_audit_edge_cases_huge_ints_naive_dates_model_boundaries_and_orphan_dirs(self) -> None:
+        self.assertEqual(trajectory._safe_int(float("inf"), 7), 7)
+        ts_1960 = trajectory.parse_ts("1960-01-01")
+        self.assertIsNotNone(ts_1960)
+        assert ts_1960 is not None
+        self.assertLess(ts_1960, 0.0)
+        self.assertIsNotNone(trajectory.parse_ts("0001-01-01T00:00:00"))
+
+        with mock.patch.dict(os.environ, {"TRAJECTORY_CONTEXT_LIMIT": "", "AGY_CLI_AUTO_COMPACT_OVERRIDE": ""}):
+            self.assertEqual(trajectory._estimate_context_window("o1"), 200_000)
+            self.assertEqual(trajectory._estimate_context_window("o3-mini"), 200_000)
+            self.assertEqual(trajectory._estimate_context_window("openai/o4-mini"), 200_000)
+            self.assertEqual(trajectory._estimate_context_window("proto1"), 128_000)
+            self.assertEqual(trajectory._estimate_context_window("studio4"), 128_000)
+            self.assertEqual(trajectory._estimate_context_window("nemo12b"), 128_000)
+            self.assertEqual(trajectory._estimate_context_window("v03"), 128_000)
+
+        cid = "71717171-7171-7171-7171-717171717171"
+        huge_digits = "9" * 4500
+        with tempfile.TemporaryDirectory() as tmp:
+            app_brain = Path(tmp) / "antigravity" / "brain"
+            cli_brain = Path(tmp) / "antigravity-cli" / "brain"
+            (app_brain / cid).mkdir(parents=True)
+            cli_tp = cli_brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            cli_tp.parent.mkdir(parents=True)
+            cli_tp.write_text(
+                "\n".join(
+                    [
+                        f'{{"step_index":0,"type":"USER_INPUT","huge":{huge_digits}}}',
+                        json.dumps(
+                            {
+                                "step_index": 1,
+                                "type": "PLANNER_RESPONSE",
+                                "created_at": "1960-01-01",
+                                "model": "custom/sk-proj-abcdefghijklmnopqrstuvwx",
+                                "input_tokens": "not_an_int_secret",
+                                "output_tokens": 10,
+                                "tool_calls": [{"name": "read_file", "args": {"Path": f"[{huge_digits}]"}}],
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            env_val = f"{app_brain}{os.pathsep}{cli_brain}"
+            with mock.patch.dict(os.environ, {"TRAJECTORY_BRAIN_DIR": env_val}):
+                src, _, _ = trajectory.locate_conversation(cid)
+                self.assertEqual(src, "cli")
+                traj = trajectory.build_trajectory(cid, check_file_exists=False, mask_secrets=True)
+                self.assertNotIn("sk-proj-", traj["model"])
+                self.assertEqual(len(traj["rows"]), 1)
+                det = trajectory.get_step_detail(cid, 1, check_file_exists=False, mask_secrets=True)
+                self.assertNotIn("sk-proj-", det["model"])
+                self.assertGreaterEqual(det["redacted_count"], 1)
+                self.assertIsNone(det["input_tokens"])
+                self.assertEqual(det["output_tokens"], 10)
+                listing = trajectory.list_sessions(limit=5, mask_secrets=True)
+                self.assertNotIn("sk-proj-", listing["sessions"][0]["model"])
+
+            ann_root = Path(tmp) / "antigravity"
+            ann_dir = ann_root / "annotations"
+            ann_dir.mkdir(parents=True, exist_ok=True)
+            (ann_dir / f"{cid}.pbtxt").write_text('title: "' + ("x" * 1_100_000) + '"\n', encoding="utf-8")
+            self.assertIsNone(trajectory.read_annotation_title(cid, root_dir=ann_root))
+
+            cli_ann_dir = Path(tmp) / "antigravity-cli" / "annotations"
+            cli_ann_dir.mkdir(parents=True, exist_ok=True)
+            (cli_ann_dir / f"{cid}.pbtxt").write_text('subtitle: "No title key here"\n', encoding="utf-8")
+
+            with (
+                mock.patch.dict(os.environ, {"TRAJECTORY_BRAIN_DIR": "", "ANTIGRAVITY_APP_DATA_DIR": str(Path(tmp) / "antigravity-cli")}),
+                mock.patch.object(trajectory, "fetch_service_titles", side_effect=[{cid: "Title A"}, {cid: "Title B"}]),
+            ):
+                e_a, _, _ = trajectory.compute_trajectory_etag(cid)
+                e_b, _, _ = trajectory.compute_trajectory_etag(cid)
+                self.assertNotEqual(e_a, e_b)
 
 
 if __name__ == "__main__":

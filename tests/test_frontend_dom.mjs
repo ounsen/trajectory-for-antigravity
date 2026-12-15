@@ -1629,6 +1629,223 @@ test("12. Enabling Secrets mode on a selected subagent row restores side inspect
   }
 });
 
+test("13. Cache freshness pill and context gauge handle aging, compaction, overrides, and overflow", async () => {
+  const cid = "f5f5f5f5-f5f5-4f5f-8f5f-f5f5f5f5f5f5";
+  const nowSec = Math.floor(Date.now() / 1000);
+  const traj = {
+    conversation_id: cid,
+    title: "Metrics",
+    model: "gemini-4-neon-xhigh",
+    source: "app",
+    is_live: false,
+    token_summary: {
+      input_tokens: 100_000,
+      cache_read_tokens: 900_000,
+      output_tokens: 12_000,
+      total_tokens: 1_012_000,
+      cache_hit_pct: 90.0,
+      last_model_ts: nowSec - 7200,
+      last_input_tokens: 30_000,
+      last_cache_read_tokens: 0,
+      last_cache_hit_pct: 0.0,
+      context_window_max: 512_000,
+      context_limit_source: "default",
+      context_compacted_pending: false,
+      context_peak_tokens: 640_000,
+      context_current_tokens: 640_000,
+      context_pct: 125.0,
+      context_series: [
+        { step_index: 1, turn: 1, context_tokens: 300_000, is_checkpoint: false },
+        { step_index: 2, turn: 1, context_tokens: 640_000, is_checkpoint: false },
+      ],
+    },
+    rows: [
+      { id: `${cid}:0`, conversation_id: cid, step_index: 0, turn: 1, turn_start: true, kind: "user", badge: "USER", status: "DONE", is_error: false, text: "Hi" },
+    ],
+    spans: [{ row_id: `${cid}:0`, step_index: 0, turn: 1, turn_start: true, kind: "user", lane: 0, is_error: false, duration_s: 0.35 }],
+    turns: [{ turn: 1, prompt: "Hi", steps: 1, tools: 0, subcalls: 0, errors: 0, duration_s: 1, input_tokens: 100_000, cache_read_tokens: 900_000, output_tokens: 12_000, context_peak: 640_000 }],
+  };
+  const h = createHarness({
+    hostLocale: "fr-FR",
+    toolHandlers: {
+      app_list_sessions: () => ({ structuredContent: { sources_available: ["app"], sessions: [{ conversation_id: cid, title: "Metrics", source: "app" }] } }),
+      app_get_trajectory: ({ if_none_match }) =>
+        if_none_match === "m-1"
+          ? { structuredContent: { unchanged: true, is_live: false, etag: "m-1" } }
+          : { structuredContent: { trajectory: traj, etag: "m-1" } },
+    },
+  });
+  try {
+    await h.settle();
+    const metrics = h.doc.getElementById("tokens-metrics");
+    const pill = metrics.querySelector(".cache-fresh");
+    assert.ok(pill, "cache freshness pill must render");
+    assert.ok(pill.classList.contains("is-cold"), "2h idle session must render cold pill");
+    assert.ok(pill.textContent.includes("froid") && pill.textContent.includes("2h"), `unexpected pill text: ${pill.textContent}`);
+    const stat = metrics.querySelector("[data-cache-stat]");
+    assert.ok(stat.title.includes("0%") && stat.title.includes("90%"), "cache tooltip must distinguish cumulative vs last call");
+
+    const ctxLabel = h.doc.getElementById("ctx-label");
+    assert.ok(ctxLabel.textContent.includes("640.0k / 512.0k (125%)"), `unexpected ctx label: ${ctxLabel.textContent}`);
+    const fill = h.doc.getElementById("ctx-fill");
+    assert.equal(fill.style.width, "100%", "progress fill must clamp at 100%");
+    assert.ok(fill.classList.contains("crit"), "overflow context must mark crit");
+    const gauge = h.doc.getElementById("context-gauge");
+    assert.ok(gauge.title.includes("AGY_CLI_AUTO_COMPACT_OVERRIDE"), "default tooltip must mention override env var");
+
+    h.api.state.trajectory.token_summary.last_model_ts = Math.floor(Date.now() / 1000) - 25;
+    h.win.dispatchEvent({ type: "focus" });
+    await h.settle();
+    assert.ok(pill.classList.contains("is-warm"), "focus + unchanged poll must refresh pill to warm");
+    assert.ok(!pill.classList.contains("is-cold"), "cold class must be cleared when warm");
+
+    h.api.state.trajectory.token_summary.context_compacted_pending = true;
+    h.api.state.trajectory.token_summary.context_window_max = 800_000;
+    h.api.state.trajectory.token_summary.context_limit_source = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
+    h.api.state.trajectory.token_summary.context_pct = 80.0;
+    h.api.renderAll();
+    const pill2 = h.doc.getElementById("tokens-metrics").querySelector(".cache-fresh");
+    assert.ok(pill2.classList.contains("is-compacted"), "compacted pending must render compacted pill");
+    assert.ok(h.doc.getElementById("ctx-label").textContent.includes("~640.0k / 800.0k (80%)"), "compacted label must prefix with ~");
+    assert.ok(h.doc.getElementById("context-gauge").title.includes("Compacté"), "compacted tooltip note expected");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("14. Audit fixes: pending_stale clears banner, interrupted drag restores range, jumpError syncs Turns, no double arrow, full chain autoExpand", async () => {
+  const cid = "f6f6f6f6-f6f6-4f6f-8f6f-f6f6f6f6f6f6";
+  const subA = "f7f7f7f7-f7f7-4f7f-8f7f-f7f7f7f7f7f7";
+  const subB = "f8f8f8f8-f8f8-4f8f-8f8f-f8f8f8f8f8f8";
+  const subL1 = "f9f9f9f9-f9f9-4f9f-8f9f-f9f9f9f9f9f9";
+  const subL2 = "fafafafa-fafa-4faf-8faf-fafafafafafa";
+  const traj = {
+    conversation_id: cid,
+    title: "Audit",
+    source: "app",
+    is_live: false,
+    pending_action: { step_index: 1, tool_name: "run_command", needs_user: true },
+    errors_count: 1,
+    rows: [
+      { id: `${cid}:0`, conversation_id: cid, step_index: 0, turn: 1, turn_start: true, kind: "user", badge: "USER", status: "DONE", is_error: false, text: "Go" },
+      { id: `${cid}:1`, conversation_id: cid, step_index: 1, turn: 1, turn_start: false, kind: "tool", badge: "TOOL", status: "DONE", is_error: true, tool_name: "run_command", result_preview: "err", file_uri: "file:///tmp/test.txt" },
+      {
+        id: `${cid}:2`,
+        conversation_id: cid,
+        step_index: 2,
+        turn: 1,
+        turn_start: false,
+        kind: "subtool",
+        badge: "SUB-TOOL",
+        status: "DONE",
+        is_error: false,
+        tool_name: "research",
+        subagents: [
+          { conversation_id: subA, role: "A", type_name: "research", steps_count: 1 },
+          { conversation_id: subB, role: "B", type_name: "research", steps_count: 1 },
+          { conversation_id: subL1, role: "L1", type_name: "research", steps_count: 1 },
+        ],
+      },
+    ],
+    spans: [
+      { row_id: `${cid}:0`, step_index: 0, turn: 1, turn_start: true, kind: "user", lane: 0, is_error: false, start_ts: 1796800000, end_ts: 1796800001, duration_s: 1 },
+      { row_id: `${cid}:1`, step_index: 1, turn: 1, turn_start: false, kind: "tool", lane: 2, is_error: true, start_ts: 1796800001, end_ts: 1796800003, duration_s: 2 },
+      { row_id: `${cid}:2`, step_index: 2, turn: 1, turn_start: false, kind: "subtool", lane: 2, is_error: false, start_ts: 1796800003, end_ts: 1796800005, duration_s: 2 },
+    ],
+    turns: [{ turn: 1, prompt: "Go", steps: 3, tools: 1, subcalls: 1, errors: 1, duration_s: 5 }],
+  };
+  const h = createHarness({
+    innerWidth: 640,
+    toolHandlers: {
+      app_list_sessions: () => ({ structuredContent: { sources_available: ["app"], sessions: [{ conversation_id: cid, title: "Audit", source: "app" }] } }),
+      app_get_trajectory: ({ conversation_id, if_none_match }) => {
+        if (conversation_id === subA) return { structuredContent: { trajectory: { conversation_id: subA, rows: [{ id: `${subA}:0`, conversation_id: subA, step_index: 0, turn: 1, kind: "tool", badge: "TOOL", status: "DONE", is_error: false, tool_name: "read_file" }], spans: [], turns: [] }, etag: "sa" } };
+        if (conversation_id === subB) return { structuredContent: { trajectory: { conversation_id: subB, rows: [{ id: `${subB}:0`, conversation_id: subB, step_index: 0, turn: 1, kind: "tool", badge: "TOOL", status: "DONE", is_error: false, tool_name: "read_file" }], spans: [], turns: [] }, etag: "sb" } };
+        if (conversation_id === subL1) {
+          return {
+            structuredContent: {
+              trajectory: {
+                conversation_id: subL1,
+                rows: [{ id: `${subL1}:0`, conversation_id: subL1, step_index: 0, turn: 1, kind: "subtool", badge: "SUB-TOOL", status: "DONE", is_error: false, tool_name: "research", subagents: [{ conversation_id: subL2, role: "L2", type_name: "research", steps_count: 1 }] }],
+                spans: [],
+                turns: [],
+              },
+              etag: "sl1",
+            },
+          };
+        }
+        if (conversation_id === subL2) return { structuredContent: { trajectory: { conversation_id: subL2, rows: [{ id: `${subL2}:0`, conversation_id: subL2, step_index: 0, turn: 1, kind: "tool", badge: "TOOL", status: "DONE", is_error: false, tool_name: "read_file", result_preview: "deep" }], spans: [], turns: [] }, etag: "sl2" } };
+        if (if_none_match === "a-1") return { structuredContent: { unchanged: true, is_live: false, pending_stale: true, etag: "a-1" } };
+        return { structuredContent: { trajectory: traj, etag: "a-1" } };
+      },
+      app_get_step_detail: () => ({ structuredContent: { found: true, status: "DONE", content: "err", file_uri: "file:///tmp/test.txt", file_name: "" } }),
+      app_search_trajectory: () => ({
+        structuredContent: {
+          query: "deep",
+          total_matches: 3,
+          matches: [
+            { row_id: `${subA}:0`, conversation_id: subA, step_index: 0, parent_row_id: `${cid}:2`, ancestor_row_ids: [`${cid}:2`], ancestor_subagent_ids: [subA], field: "content", snippet: "deep" },
+            { row_id: `${subB}:0`, conversation_id: subB, step_index: 0, parent_row_id: `${cid}:2`, ancestor_row_ids: [`${cid}:2`], ancestor_subagent_ids: [subB], field: "content", snippet: "deep" },
+            { row_id: `${subL2}:0`, conversation_id: subL2, step_index: 0, parent_row_id: `${cid}:2`, ancestor_row_ids: [`${cid}:2`, `${subL1}:0`], ancestor_subagent_ids: [subL1, subL2], field: "content", snippet: "deep" },
+          ],
+        },
+      }),
+    },
+  });
+  try {
+    await h.settle();
+    assert.equal(h.doc.getElementById("pending-banner").hidden, false);
+    h.win.dispatchEvent({ type: "focus" });
+    await h.settle();
+    assert.equal(h.doc.getElementById("pending-banner").hidden, true, "pending_stale on unchanged poll must hide pending banner");
+
+    const track = h.doc.getElementById("timeline-track");
+    track._rect = { left: 0, top: 0, width: 400, height: 50, right: 400, bottom: 50 };
+    track.dispatchEvent({ type: "pointerdown", button: 0, pointerId: 1, clientX: 40, clientY: 10 });
+    track.dispatchEvent({ type: "pointermove", buttons: 1, pointerId: 1, clientX: 200, clientY: 10 });
+    h.flushRaf();
+    assert.equal(h.api.state.dragging, true);
+    assert.notEqual(h.api.state.rangeStart, null);
+    track.dispatchEvent({ type: "pointermove", buttons: 0, pointerId: 1, clientX: 220, clientY: 10 });
+    assert.equal(h.api.state.dragging, false);
+    assert.equal(h.api.state.rangeStart, null, "interrupted drag must restore previous rangeStart");
+    assert.equal(h.doc.getElementById("timeline-selection").hidden, true, "interrupted drag must hide selection overlay");
+
+    h.doc.getElementById("btn-turns").dispatchEvent({ type: "click" });
+    await h.settle();
+    assert.equal(h.doc.getElementById("btn-turns").getAttribute("aria-pressed"), "false");
+    h.doc.getElementById("btn-next-err").dispatchEvent({ type: "click" });
+    await h.settle();
+    assert.equal(h.doc.getElementById("btn-turns").getAttribute("aria-pressed"), "true", "jumpError expanding collapsed turn must sync btn-turns");
+
+    const openBtn = h.doc.getElementById("ledger-body").querySelector("[data-open-uri]");
+    assert.ok(openBtn, "narrow inline detail file button must render");
+    assert.ok(!openBtn.textContent.includes("↗ ↗"), `must not render double arrow: ${openBtn.textContent}`);
+
+    const searchInp = h.doc.getElementById("search-input");
+    searchInp.value = "deep";
+    searchInp.dispatchEvent({ type: "input" });
+    await new Promise((r) => setTimeout(r, 240));
+    await h.settle();
+    assert.ok(h.api.state.expandedSubagents.has(subL1) && h.api.state.expandedSubagents.has(subL2), "3rd match chain must expand both L1 and L2 completely");
+
+    h.api.state.timelineMode = "realtime";
+    h.api.state.timelineZoom = 4;
+    h.api.state.timelinePan = 0.2;
+    h.api.renderAll();
+    const lanes = h.doc.getElementById("timeline-lanes");
+    const writesBefore = lanes._innerHTMLWrites;
+    track.dispatchEvent({ type: "pointerdown", button: 0, shiftKey: true, pointerId: 2, clientX: 100, clientY: 10 });
+    track.dispatchEvent({ type: "pointermove", buttons: 1, shiftKey: true, pointerId: 2, clientX: 140, clientY: 10 });
+    assert.equal(h.api.state.panning, true);
+    track.dispatchEvent({ type: "pointercancel", pointerId: 2 });
+    assert.equal(h.api.state.panning, false);
+    assert.ok(lanes._innerHTMLWrites > writesBefore, "cancelling pan with pending RAF must flush final timeline frame");
+  } finally {
+    h.cleanup();
+  }
+});
+
 async function main() {
   let passed = 0;
   for (const tCase of TESTS) {

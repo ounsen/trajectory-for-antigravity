@@ -108,11 +108,13 @@ function computeRealtimeLayout(spans) {
   for (const sp of spans) {
     let s = sp.start_ts !== null && sp.start_ts !== undefined ? Number(sp.start_ts) : prevEnd;
     if (!Number.isFinite(s)) s = prevEnd;
+    const rawDur = Number(sp.duration_s);
+    const safeDur = Math.max(0.25, Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0.3);
     let e =
       sp.end_ts !== null && sp.end_ts !== undefined
         ? Number(sp.end_ts)
-        : s + Math.max(0.25, Number(sp.duration_s || 0.3));
-    if (!Number.isFinite(e) || e <= s) e = s + Math.max(0.25, Number(sp.duration_s || 0.3));
+        : s + safeDur;
+    if (!Number.isFinite(e) || e <= s) e = s + safeDur;
     prevEnd = e;
     if (s < minTs) minTs = s;
     if (e > maxTs) maxTs = e;

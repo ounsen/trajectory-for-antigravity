@@ -79,6 +79,11 @@ _COOKIE_EQ_VAL_RE = re.compile(
 _CODE_EXPR_RE = re.compile(
     r"^(?:[A-Za-z_][A-Za-z0-9_.]*\(|![A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_.]*|\[(?:\.\.\.|\]))"
 )
+_NESTED_ASSIGN_PREFIX_RE = re.compile(r"[(,{;][A-Za-z_][A-Za-z0-9_.-]{0,63}[=:]$")
+_NESTED_KEY_SUFFIX_RE = re.compile(r"[(,{;][A-Za-z_][A-Za-z0-9_.-]{0,63}$")
+_DOTTED_ASSIGN_PREFIX_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]{0,31}\.){1,6}([A-Za-z_][A-Za-z0-9_-]{1,63})[=:]$")
+_DOTTED_KEY_SUFFIX_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]{0,31}\.){1,6}([A-Za-z_][A-Za-z0-9_-]{1,63})$")
+_NESTED_QUOTED_TAIL_RE = re.compile(r"""[ \t]*[=:][ \t]*(?:\\["']|["'])""")
 _STRICT_CRED_KEY_RE = re.compile(r"(?:^|_)(?:passwords?|passwds?|passphrases?|secrets?|api_?keys?|private_?keys?)(?:_|$)")
 _SENSITIVE_KEY_RE = re.compile(
     r"(?:^|_)(?:"
@@ -261,20 +266,25 @@ def _redact_private_keys(text: str) -> tuple[str, int]:
             if pos == before_sep:
                 break
 
-            mh = _PEM_HEADER_RE.match(text, pos)
+            scan_pos = pos
+            if had_newline:
+                while scan_pos < n and text[scan_pos] in " \t":
+                    scan_pos += 1
+
+            mh = _PEM_HEADER_RE.match(text, scan_pos)
             if mh:
                 pos = mh.end()
                 continue
 
-            me = _PEM_ELLIPSIS_RE.match(text, pos)
+            me = _PEM_ELLIPSIS_RE.match(text, scan_pos)
             if me:
                 pos = me.end()
                 break
 
-            mb = _PEM_B64_RE.match(text, pos)
+            mb = _PEM_B64_RE.match(text, scan_pos)
             if mb:
                 chunk_end = mb.end()
-                chunk_len = chunk_end - pos
+                chunk_len = chunk_end - scan_pos
                 after = text[chunk_end : chunk_end + 3]
                 has_ell = after.startswith("…") or after.startswith("...")
                 if chunk_len >= 10:
@@ -476,10 +486,28 @@ def _redact_assignments(text: str) -> tuple[str, int]:
             is_strict_cred = bool(_STRICT_CRED_KEY_RE.search(norm_key))
             min_unquoted = 6 if is_strict_cred else 8
             is_code_expr = (not is_strict_cred) and bool(_CODE_EXPR_RE.match(cand))
+            end_pos = mu.end()
+            next_is_quote = end_pos < n and (
+                text[end_pos] in ('"', "'")
+                or text.startswith('\\"', end_pos)
+                or text.startswith("\\'", end_pos)
+            )
+            has_nested_assign = (next_is_quote and bool(_NESTED_ASSIGN_PREFIX_RE.search(cand))) or (
+                bool(_NESTED_KEY_SUFFIX_RE.search(cand)) and bool(_NESTED_QUOTED_TAIL_RE.match(text, end_pos))
+            )
+            if not has_nested_assign:
+                m_dot = _DOTTED_ASSIGN_PREFIX_RE.match(cand) if next_is_quote else None
+                if m_dot and _is_sensitive_key(m_dot.group(1)):
+                    has_nested_assign = True
+                elif not next_is_quote:
+                    m_dot_k = _DOTTED_KEY_SUFFIX_RE.match(cand)
+                    if m_dot_k and _is_sensitive_key(m_dot_k.group(1)) and _NESTED_QUOTED_TAIL_RE.match(text, end_pos):
+                        has_nested_assign = True
             if (
                 not _is_sentinel(cand, min_len=min_unquoted)
                 and stripped_cand != key
                 and not is_code_expr
+                and not has_nested_assign
             ):
                 out_parts.append(text[last_emit:val_start])
                 out_parts.append("[REDACTED]")

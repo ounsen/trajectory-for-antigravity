@@ -46,6 +46,7 @@ from .parser import (
     _cache_put,
     _cached_child_ids,
     _cap_json_value,
+    _context_env_signature,
     _count_entry_errors,
     _decode_args,
     _detect_pending_action,
@@ -54,6 +55,7 @@ from .parser import (
     _format_args_preview,
     _normalize_tool_calls,
     _pair_planner_tools,
+    _resolve_context_window,
     _safe_int,
     _safe_str,
     _safe_tool_calls,
@@ -95,6 +97,7 @@ __all__ = [
     "_estimate_context_window",
     "_pair_planner_tools",
     "_path_to_file_uri",
+    "_resolve_context_window",
     "_safe_int",
     "build_step_detail_from_entry",
     "build_trajectory",
@@ -222,11 +225,12 @@ def list_sessions(
             title = redact_secrets(raw_title)[0] if mask_secrets else raw_title
         else:
             title = sm["masked_fallback_title"] if mask_secrets else sm["fallback_title"]
+        sess_model = redact_secrets(sm["model"])[0] if (mask_secrets and sm["model"]) else sm["model"]
         sessions.append(
             {
                 "conversation_id": cid,
                 "title": title,
-                "model": sm["model"],
+                "model": sess_model,
                 "source": src,
                 "turns_count": sm["turns_count"],
                 "steps_count": sm["steps_count"],
@@ -257,14 +261,20 @@ def compute_trajectory_etag(conversation_id: str) -> tuple[str, float, str]:
 
     ann_dir = root_dir / "annotations"
     pbtxt = ann_dir / f"{cid}.pbtxt"
+    has_ann_title = False
     try:
         if _has_symlink_component(pbtxt, root_dir):
             raise ValueError("Symlink rejected")
         resolved_ann = _safe_resolve_under(pbtxt, root_dir)
         ast = resolved_ann.stat()
         parts.append(f"ann:{ast.st_mtime_ns}:{ast.st_size}")
+        has_ann_title = bool(read_annotation_title(cid, root_dir=root_dir))
     except (ValueError, OSError):
         parts.append("ann:0:0")
+    if not has_ann_title and not os.environ.get("TRAJECTORY_BRAIN_DIR", "").strip():
+        svc_title = fetch_service_titles(force=False).get(cid, "")
+        if svc_title:
+            parts.append(f"svctitle:{svc_title}")
 
     visited = {cid}
 
@@ -288,6 +298,8 @@ def compute_trajectory_etag(conversation_id: str) -> tuple[str, float, str]:
             _collect_sub_sigs(sub_cid, sp, depth + 1)
 
     _collect_sub_sigs(cid, path, 1)
+    ctx_env = _context_env_signature()
+    parts.append(f"ctx:{ctx_env[0]}:{ctx_env[1]}")
     digest = hashlib.blake2b("|".join(parts).encode("utf-8"), digest_size=12).hexdigest()
     return digest, max_mtime, src
 
@@ -350,6 +362,7 @@ def build_trajectory(
     title, title_redacted_count = _mask_count(raw_ann_title or "")
     title_source_step: int | None = None
     model = ""
+    model_source_step: int | None = None
     errors_total = 0
 
     def _ensure_turn_meta(tn: int, created_at: Any = None, prompt: str = "") -> dict[str, Any]:
@@ -377,7 +390,11 @@ def build_trajectory(
     total_output = 0
     context_peak = 0
     context_current = 0
-    context_window_max = 128_000
+    context_compacted_pending = False
+    last_model_ts: float | None = None
+    last_input = 0
+    last_cache = 0
+    has_model_tokens = False
     context_series: list[dict[str, Any]] = []
 
     session_start_ts: float | None = None
@@ -456,16 +473,23 @@ def build_trajectory(
 
         elif etype == "PLANNER_RESPONSE":
             tcs = _safe_tool_calls(entry.get("tool_calls"))
-            step_model = _safe_str(entry.get("model")) or model or ""
             if entry.get("model"):
                 model = _safe_str(entry["model"])
-            inp = _safe_int(entry.get("input_tokens"), 0)
-            cache = _safe_int(entry.get("cache_read_tokens"), 0)
-            out = _safe_int(entry.get("output_tokens"), 0)
+                model_source_step = step_index
+            inp = max(0, _safe_int(entry.get("input_tokens"), 0))
+            cache = max(0, _safe_int(entry.get("cache_read_tokens"), 0))
+            out = max(0, _safe_int(entry.get("output_tokens"), 0))
 
             step_ctx = inp + cache
+            comp_ts = parse_ts(entry.get("completed_at"))
             if step_ctx > 0:
                 context_current = step_ctx
+                context_compacted_pending = False
+                has_model_tokens = True
+                last_input = inp
+                last_cache = cache
+                model_ts = comp_ts if (comp_ts is not None and (ts is None or comp_ts >= ts)) else ts
+                last_model_ts = model_ts
                 if step_ctx > context_peak:
                     context_peak = step_ctx
                 context_series.append(
@@ -479,12 +503,9 @@ def build_trajectory(
             total_input += inp
             total_cache += cache
             total_output += out
-            if step_model:
-                context_window_max = _estimate_context_window(step_model)
 
             dur: float | None = None
             dur_exact = False
-            comp_ts = parse_ts(entry.get("completed_at"))
             if ts is not None and comp_ts is not None and comp_ts >= ts:
                 dur = round(comp_ts - ts, 2)
                 dur_exact = True
@@ -538,6 +559,12 @@ def build_trajectory(
                 tm["duration_s"] = round(tm["duration_s"] + dur, 2)
 
             row_id = f"{cid}:{step_index}"
+            raw_row_model = _safe_str(entry.get("model"))
+            if raw_row_model:
+                row_model, c_rm = _mask_count(raw_row_model)
+                row_redacted += c_rm
+            else:
+                row_model = None
             rows.append(
                 {
                     "id": row_id,
@@ -554,7 +581,7 @@ def build_trajectory(
                     "text": text,
                     "tool_only": tool_only,
                     "empty_response": not content_text and not tool_only and not thinking_text,
-                    "model": _safe_str(entry.get("model")) or None,
+                    "model": row_model,
                     "tool_calls_count": len(tcs),
                     "tokens": {
                         "input": inp,
@@ -784,7 +811,25 @@ def build_trajectory(
         elif etype in ("CHECKPOINT", "SYSTEM_MESSAGE"):
             is_cp = etype == "CHECKPOINT"
             text, c_ctx = _compact_masked_count(entry.get("content"), 260)
+            tm = _ensure_turn_meta(turn_index, created_raw)
+            tm["steps"] += 1
             if is_cp:
+                cp_in = max(0, _safe_int(entry.get("input_tokens"), 0))
+                cp_cache = max(0, _safe_int(entry.get("cache_read_tokens"), 0))
+                cp_out = max(0, _safe_int(entry.get("output_tokens"), 0))
+                cp_ctx = cp_in + cp_cache
+                if cp_in or cp_cache or cp_out:
+                    total_input += cp_in
+                    total_cache += cp_cache
+                    total_output += cp_out
+                    tm["input_tokens"] += cp_in
+                    tm["cache_read_tokens"] += cp_cache
+                    tm["output_tokens"] += cp_out
+                    if cp_ctx > context_peak:
+                        context_peak = cp_ctx
+                    if cp_ctx > tm["context_peak"]:
+                        tm["context_peak"] = cp_ctx
+                context_compacted_pending = True
                 context_series.append(
                     {
                         "step_index": step_index,
@@ -793,8 +838,6 @@ def build_trajectory(
                         "is_checkpoint": True,
                     }
                 )
-            tm = _ensure_turn_meta(turn_index, created_raw)
-            tm["steps"] += 1
             s_ts = ts
             e_ts = ts + 0.3 if ts is not None else None
             _track_bounds(s_ts, e_ts)
@@ -891,12 +934,23 @@ def build_trajectory(
     now_ts = datetime.now(timezone.utc).timestamp()
     is_stale = (now_ts - mtime) > _PENDING_ACTION_STALE_S if mtime > 0 else True
     pending_action = None if is_stale else _detect_pending_action(entries, paired_tools)
+    context_window_max, context_limit_source = _resolve_context_window(model)
     total_prompt = total_input + total_cache
     cache_hit_pct = round((total_cache / total_prompt) * 100.0, 1) if total_prompt > 0 else 0.0
+    last_prompt = last_input + last_cache
+    last_cache_hit_pct = (
+        round((last_cache / last_prompt) * 100.0, 1)
+        if has_model_tokens and last_prompt > 0
+        else None
+    )
     context_pct = (
-        round(min(100.0, (context_current / context_window_max) * 100.0), 1)
+        round((context_current / context_window_max) * 100.0, 1)
         if context_window_max > 0 and context_current > 0
         else 0.0
+    )
+
+    out_model, model_redacted_count = (
+        redact_secrets(model) if (mask_secrets and model) else (model, 0)
     )
 
     result = {
@@ -904,7 +958,7 @@ def build_trajectory(
         "source": src,
         "etag": etag,
         "title": title,
-        "model": model,
+        "model": out_model,
         "is_live": (now_ts - mtime) < 20.0 if mtime > 0 else False,
         "session_start_ts": session_start_ts,
         "session_end_ts": session_end_ts,
@@ -916,7 +970,13 @@ def build_trajectory(
             "output_tokens": total_output,
             "total_tokens": total_input + total_cache + total_output,
             "cache_hit_pct": cache_hit_pct,
+            "last_model_ts": last_model_ts,
+            "last_input_tokens": last_input,
+            "last_cache_read_tokens": last_cache,
+            "last_cache_hit_pct": last_cache_hit_pct,
             "context_window_max": context_window_max,
+            "context_limit_source": context_limit_source,
+            "context_compacted_pending": context_compacted_pending,
             "context_peak_tokens": context_peak,
             "context_current_tokens": context_current,
             "context_pct": context_pct,
@@ -930,6 +990,8 @@ def build_trajectory(
         "title_redacted_count": title_redacted_count,
         "title_from_annotation": title_from_annotation,
         "title_source_step": title_source_step,
+        "model_redacted_count": model_redacted_count,
+        "model_source_step": model_source_step,
     }
     _cache_put(_TRAJ_CACHE, cache_key, (etag, result), _MAX_TRAJ_CACHE)
     return result
@@ -1017,18 +1079,38 @@ def build_step_detail_from_entry(
     if step_status == "RUNNING" and "Tool is running as a background task" in raw_content:
         step_status = "DONE"
 
+    def _opt_token_int(val: Any) -> int | None:
+        if isinstance(val, bool) or val is None:
+            return None
+        try:
+            return max(0, int(val))
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def _opt_masked_meta(val: Any) -> str | None:
+        nonlocal redacted_total
+        if val is None:
+            return None
+        s = _safe_str(val)
+        if not s:
+            return None
+        if mask_secrets:
+            s, c = redact_secrets(s)
+            redacted_total += c
+        return _truncate_text(s, 512)
+
     return {
         "found": True,
         "conversation_id": cid,
         "step_index": step_index,
         "status": step_status,
-        "type": match.get("type"),
-        "source": match.get("source"),
+        "type": _opt_masked_meta(match.get("type")),
+        "source": _opt_masked_meta(match.get("source")),
         "created_at": match.get("created_at") if isinstance(match.get("created_at"), str) else None,
-        "model": match.get("model"),
-        "input_tokens": match.get("input_tokens"),
-        "cache_read_tokens": match.get("cache_read_tokens"),
-        "output_tokens": match.get("output_tokens"),
+        "model": _opt_masked_meta(match.get("model")),
+        "input_tokens": _opt_token_int(match.get("input_tokens")),
+        "cache_read_tokens": _opt_token_int(match.get("cache_read_tokens")),
+        "output_tokens": _opt_token_int(match.get("output_tokens")),
         "thinking": _cap(match.get("thinking"), 30_000) if match.get("thinking") else "",
         "content": _truncate_text(masked_clean_content, 80_000),
         "error": _cap(match.get("error"), 10_000) if match.get("error") else "",

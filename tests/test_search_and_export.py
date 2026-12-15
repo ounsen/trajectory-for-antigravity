@@ -358,6 +358,43 @@ class TestSearchAndExport(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     exporter._safe_export_dir()
 
+    def test_markdown_singular_child_error_and_redacted_header_note(self) -> None:
+        root_cid = "73737373-7373-7373-7373-737373737373"
+        sub_cid = "74747474-7474-7474-7474-747474747474"
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            _write_jsonl(
+                brain / sub_cid / ".system_generated" / "logs" / "transcript.jsonl",
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "Sub"},
+                    {"step_index": 1, "type": "ERROR_MESSAGE", "error": "boom"},
+                ],
+            )
+            _write_jsonl(
+                brain / root_cid / ".system_generated" / "logs" / "transcript.jsonl",
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>Check</USER_REQUEST>"},
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "custom/sk-proj-abcdefghijklmnopqrstuvwx",
+                        "tool_calls": [{"name": "invoke_subagent", "args": {"Role": '"Scout"'}}],
+                    },
+                    {"step_index": 2, "type": "GENERIC", "content": f'{{"conversationId": "{sub_cid}"}}'},
+                ],
+            )
+            ann_dir = Path(tmp) / "annotations"
+            ann_dir.mkdir(parents=True, exist_ok=True)
+            (ann_dir / f"{root_cid}.pbtxt").write_text('title: "Line1\\nLine2"\n', encoding="utf-8")
+            with mock.patch.dict(os.environ, {"TRAJECTORY_BRAIN_DIR": str(brain)}):
+                exp = exporter.export_trajectory(root_cid, mode="summary", redact=True, lang="fr", save_to_disk=False)
+                self.assertIn("1 erreur", exp["content"])
+                self.assertNotIn("1 erreurs", exp["content"])
+                self.assertNotIn("sk-proj-", exp["content"])
+                lines = exp["content"].splitlines()
+                self.assertEqual(lines[0], "# Trajectoire — Line1 Line2")
+                self.assertIn("secret(s) masqué(s)", lines[1])
+
 
 if __name__ == "__main__":
     unittest.main()

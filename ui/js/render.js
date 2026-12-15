@@ -159,6 +159,69 @@ function renderToolbarSub(visibleRowsOverride = null) {
   }
 }
 
+function formatCacheFreshnessDisplay(tsum, nowMs) {
+  const now = nowMs === undefined ? Date.now() : nowMs;
+  const fresh = classifyCacheFreshness(tsum?.last_model_ts, now, Boolean(tsum?.context_compacted_pending));
+  const cumPct = tsum?.cache_hit_pct ?? 0;
+  const hasLast = tsum?.last_cache_hit_pct !== null && tsum?.last_cache_hit_pct !== undefined;
+  const lastIn = Number(tsum?.last_input_tokens || 0);
+  const lastCache = Number(tsum?.last_cache_read_tokens || 0);
+  const lastStr = hasLast
+    ? `${tsum.last_cache_hit_pct}% (${fmtTokens(lastCache)} / ${fmtTokens(lastIn + lastCache)})`
+    : "";
+  if (!fresh) {
+    return {
+      state: "",
+      pillText: "",
+      pillClass: "",
+      tooltip: t("cacheTooltipNoLast", { cum: cumPct }),
+    };
+  }
+  const ageStr = fresh.ageSec !== null ? fmtRelativeAge(fresh.ageSec, t("dayUnit")) : "";
+  let pillText = "";
+  let statusText = "";
+  if (fresh.state === "compacted") {
+    pillText = t("cacheCompacted");
+    statusText = t("cacheStatusCompacted");
+  } else if (fresh.state === "warm") {
+    pillText = `${t("cacheWarm")} · ${ageStr}`;
+    statusText = t("cacheStatusWarm", { age: ageStr });
+  } else if (fresh.state === "uncertain") {
+    pillText = `${t("cacheUncertain")} · ${ageStr}`;
+    statusText = t("cacheStatusUncertain", { age: ageStr });
+  } else {
+    pillText = `${t("cacheCold")} · ${ageStr}`;
+    statusText = t("cacheStatusCold", { age: ageStr });
+  }
+  const tooltip = hasLast
+    ? t("cacheTooltip", { cum: cumPct, last: lastStr, status: statusText })
+    : `${t("cacheTooltipNoLast", { cum: cumPct })} · ${statusText}`;
+  return {
+    state: fresh.state,
+    pillText,
+    pillClass: `cache-fresh is-${fresh.state}`,
+    tooltip,
+  };
+}
+
+function updateCacheFreshnessUi() {
+  const tsum = state.trajectory?.token_summary;
+  if (!state.showTokens || !tsum || !tsum.total_tokens) return;
+  const container = el("tokens-metrics");
+  const statEl = container.querySelector("[data-cache-stat]");
+  if (!statEl) return;
+  const info = formatCacheFreshnessDisplay(tsum);
+  statEl.title = info.tooltip;
+  const pillEl = statEl.querySelector(".cache-fresh");
+  if (pillEl && info.pillText) {
+    pillEl.classList.toggle("is-warm", info.state === "warm");
+    pillEl.classList.toggle("is-uncertain", info.state === "uncertain");
+    pillEl.classList.toggle("is-cold", info.state === "cold");
+    pillEl.classList.toggle("is-compacted", info.state === "compacted");
+    pillEl.textContent = info.pillText;
+  }
+}
+
 function renderTokensBar() {
   const bar = el("tokens-bar");
   const tsum = state.trajectory?.token_summary;
@@ -170,17 +233,36 @@ function renderTokensBar() {
 
   const cacheCls = tsum.cache_hit_pct >= 50 ? " good" : "";
   const modelName = state.trajectory?.model || t("unknown");
+  const cacheInfo = formatCacheFreshnessDisplay(tsum);
+  const freshPillHtml = cacheInfo.pillText
+    ? `<span class="${esc(cacheInfo.pillClass)}">${esc(cacheInfo.pillText)}</span>`
+    : "";
   el("tokens-metrics").innerHTML = [
     `<span class="tok-stat"><span class="tok-val">${esc(modelName)}</span></span>`,
     `<span class="tok-stat"><span class="tok-lbl">${esc(t("tokIn"))}</span><span class="tok-val">${esc(fmtTokens(tsum.input_tokens))}</span></span>`,
-    `<span class="tok-stat"><span class="tok-lbl">${esc(t("tokCache"))}</span><span class="tok-val${cacheCls}">${esc(fmtTokens(tsum.cache_read_tokens))} (${esc(tsum.cache_hit_pct)}%)</span></span>`,
+    `<span class="tok-stat" data-cache-stat="1" title="${esc(cacheInfo.tooltip)}"><span class="tok-lbl">${esc(t("tokCache"))}</span><span class="tok-val${cacheCls}">${esc(fmtTokens(tsum.cache_read_tokens))} (${esc(tsum.cache_hit_pct)}%)</span>${freshPillHtml}</span>`,
     `<span class="tok-stat"><span class="tok-lbl">${esc(t("tokOut"))}</span><span class="tok-val">${esc(fmtTokens(tsum.output_tokens))}</span></span>`,
   ].join("");
 
   const ctxPct = Number(tsum.context_pct || 0);
-  el("ctx-label").textContent = `${t("ctxLabel")} ${fmtTokens(tsum.context_current_tokens)} / ${fmtTokens(tsum.context_window_max)} (${ctxPct}%)`;
+  const ctxPrefix = tsum.context_compacted_pending ? "~" : "";
+  el("ctx-label").textContent = `${t("ctxLabel")} ${ctxPrefix}${fmtTokens(tsum.context_current_tokens)} / ${fmtTokens(tsum.context_window_max)} (${ctxPct}%)`;
+  const limitSrc = tsum.context_limit_source || "default";
+  const maxFmt = fmtTokens(tsum.context_window_max);
+  const ctxTipParts = [
+    limitSrc === "default"
+      ? t("ctxLimitDefault", { max: maxFmt })
+      : t("ctxLimitOverride", { src: limitSrc, max: maxFmt }),
+  ];
+  if (tsum.context_peak_tokens > 0) {
+    ctxTipParts.push(t("ctxPeakNote", { peak: fmtTokens(tsum.context_peak_tokens) }));
+  }
+  if (tsum.context_compacted_pending) {
+    ctxTipParts.push(t("ctxCompactedNote"));
+  }
+  el("context-gauge").title = ctxTipParts.join(" · ");
   const fill = el("ctx-fill");
-  fill.style.width = `${Math.max(2, Math.min(100, ctxPct))}%`;
+  fill.style.width = `${ctxPct > 0 ? Math.max(2, Math.min(100, ctxPct)) : 0}%`;
   fill.classList.toggle("warn", ctxPct >= 65 && ctxPct < 85);
   fill.classList.toggle("crit", ctxPct >= 85);
 
@@ -901,8 +983,9 @@ function renderDetailContentHtml(row) {
   if (det.output_tokens) meta.push(`${t("tokIn")} ${det.input_tokens || 0} · ${t("tokCache")} ${det.cache_read_tokens || 0} · ${t("tokOut")} ${det.output_tokens}`);
   if (det.created_at) meta.push(det.created_at.replace("T", " ").replace("Z", " UTC"));
 
+  const fileInlineLabel = det.file_name ? `${det.file_name} ↗` : t("openFile");
   const fileInlineBtn = !isWideLayout() && det.file_uri
-    ? `<button class="tb-btn tb-file-open" data-open-uri="${esc(det.file_uri)}">${esc(det.file_name || t("openFile"))} ↗</button>`
+    ? `<button class="tb-btn tb-file-open" data-open-uri="${esc(det.file_uri)}">${esc(fileInlineLabel)}</button>`
     : "";
   const copyInlineBtn = !isWideLayout()
     ? `<button class="tb-btn" data-copy-inline="${esc(row.id)}">${esc(t("copy"))}</button>`

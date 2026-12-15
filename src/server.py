@@ -8,6 +8,7 @@ from typing import Any
 
 from .exporter import export_trajectory
 from .trajectory import (
+    _PENDING_ACTION_STALE_S,
     build_trajectory,
     compute_trajectory_etag,
     find_latest_conversation_id,
@@ -19,7 +20,7 @@ from .trajectory import (
 from .ui_builder import build_app_html
 
 SERVER_NAME = "trajectory"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 APP_URI = "ui://trajectory/app.html"
 APP_MIME = "text/html;profile=mcp-app"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -321,6 +322,7 @@ def app_get_trajectory(
     etag = f"{base_etag}:m{int(mask_secrets)}"
     now_ts = datetime.now(timezone.utc).timestamp()
     is_live = (now_ts - mtime) < 20.0 if mtime > 0 else False
+    pending_stale = (now_ts - mtime) > _PENDING_ACTION_STALE_S if mtime > 0 else True
     if if_none_match and if_none_match == etag:
         return _ok(
             "Unchanged.",
@@ -330,6 +332,7 @@ def app_get_trajectory(
                 "conversation_id": target_id,
                 "source": src,
                 "is_live": is_live,
+                "pending_stale": pending_stale,
             },
         )
 
@@ -575,7 +578,7 @@ def main() -> None:
                 continue
             try:
                 msg = json.loads(line.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
                 resp = _rpc_error(None, -32700, "Parse error")
             else:
                 resp = handle_jsonrpc_message(msg)

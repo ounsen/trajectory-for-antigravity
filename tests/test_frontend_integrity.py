@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -12,13 +13,13 @@ from src import server, ui_builder
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _find_js_runtime() -> tuple[str, list[str]] | None:
+def _find_js_runtime() -> str | None:
     if shutil.which("node"):
-        return "node", ["node", "-e"]
+        return "node"
     if shutil.which("deno"):
-        return "deno", ["deno", "eval"]
+        return "deno"
     if shutil.which("bun"):
-        return "bun", ["bun", "-e"]
+        return "bun"
     return None
 
 
@@ -131,14 +132,16 @@ class TestFrontendIntegrity(unittest.TestCase):
         self.assertIn("setTimelineZoom", html)
         self.assertIn("renderVirtualSlice", html)
         self.assertIn("VIRT_THRESHOLD", html)
+        self.assertIn("classifyCacheFreshness", html)
+        self.assertIn("updateCacheFreshnessUi", html)
+        self.assertIn("context_limit_source", html)
         self.assertFalse((ROOT / "ui" / "app.js").exists(), "Legacy monolithic ui/app.js should not exist")
         self.assertGreater(len(html), 500_000)
 
     @unittest.skipUnless(_find_js_runtime() is not None, "no JS runtime (node/deno/bun) installed")
     def test_js_syntax_and_pure_helpers_behavior(self) -> None:
-        rt = _find_js_runtime()
-        assert rt is not None
-        rt_name, rt_cmd = rt
+        rt_name = _find_js_runtime()
+        assert rt_name is not None
         app_js = ui_builder.load_app_script()
 
         for mod_name in ui_builder.JS_MODULES:
@@ -248,6 +251,8 @@ class TestFrontendIntegrity(unittest.TestCase):
                 _extract_fn("resolveLocaleLang"),
                 _extract_fn("fmtDur"),
                 _extract_fn("fmtAxisTick"),
+                _extract_fn("fmtRelativeAge"),
+                _extract_fn("classifyCacheFreshness"),
                 _extract_fn("highlight"),
                 _extract_fn("fmtClockTime"),
                 _extract_fn("isSafeLocalFileUri"),
@@ -282,6 +287,19 @@ class TestFrontendIntegrity(unittest.TestCase):
                 "assertEq(fmtAxisTick(119.99999999999997, 0.2), '+2m00.0s');",
                 "assertEq(fmtAxisTick(3599.9999999999995, 0.2), '+1h00m00.0s');",
                 "assertEq(fmtAxisTick(259200, 3600), '+72h00m');",
+                "assertEq(fmtRelativeAge(0), '0s');",
+                "assertEq(fmtRelativeAge(-10), '0s');",
+                "assertEq(fmtRelativeAge(59), '59s');",
+                "assertEq(fmtRelativeAge(125), '2m');",
+                "assertEq(fmtRelativeAge(7200), '2h');",
+                "assertEq(fmtRelativeAge(172800, 'j'), '2j');",
+                "assertEq(fmtRelativeAge(NaN), '');",
+                "assertEq(classifyCacheFreshness(null, 1000000, false), null);",
+                "assertEq(classifyCacheFreshness(1000, 1000000 - 5000, false).state, 'warm');",
+                "assertEq(classifyCacheFreshness(1000, 1000000 + 179000, false).state, 'warm');",
+                "assertEq(classifyCacheFreshness(1000, 1000000 + 180000, false).state, 'uncertain');",
+                "assertEq(classifyCacheFreshness(1000, 1000000 + 1800000, false).state, 'cold');",
+                "assertEq(classifyCacheFreshness(1000, 1000000 + 5000, true).state, 'compacted');",
                 "assertEq(isSafeLocalFileUri('file:///C:/a.py'), true);",
                 "assertEq(isSafeLocalFileUri('file://evil/share/a.py'), false);",
                 "assertEq(isSafeLocalFileUri('file:///%5c%5cevil.com%5cshare%5ca.txt'), false);",
@@ -318,6 +336,8 @@ class TestFrontendIntegrity(unittest.TestCase):
                 "const rtNull = computeRealtimeLayout([{ row_id: 'a', lane: 0, start_ts: null, end_ts: null, duration_s: 1 }, { row_id: 'b', lane: 2, start_ts: 1796858601, end_ts: 1796858610, duration_s: 9 }]);",
                 "assertOk(state.realtimeBounds.minTs > 1700000000, 'no 1970 collapse');",
                 "assertOk(rtNull[1].width > 0.5, 'non-collapsed width');",
+                "const rtBadDur = computeRealtimeLayout([{ row_id: 'x', lane: 2, start_ts: 100, end_ts: null, duration_s: 'bad' }]);",
+                "assertOk(Number.isFinite(rtBadDur[0].width) && rtBadDur[0].width > 0, 'non-numeric duration_s must stay finite');",
                 "const toks = tokenizeQueryString('tool:edit_* -status:ok \"git push\" \"error: timeout\" http://example.com ms:abc');",
                 "assertEq(toks.length, 6);",
                 "const parsed = parseQueryTokens(toks);",
@@ -360,22 +380,33 @@ class TestFrontendIntegrity(unittest.TestCase):
                 "assertEq(resolveLocaleLang(null), 'en');",
             ]
         )
-        proc = subprocess.run([*rt_cmd, harness], capture_output=True, text=True, encoding="utf-8", timeout=10)
+        with tempfile.TemporaryDirectory() as tmp:
+            harness_path = Path(tmp) / "harness.mjs"
+            harness_path.write_text(harness, encoding="utf-8")
+            run_cmd = (
+                ["node", str(harness_path)]
+                if rt_name == "node"
+                else ["deno", "run", str(harness_path)]
+                if rt_name == "deno"
+                else ["bun", "run", str(harness_path)]
+            )
+            proc = subprocess.run(run_cmd, capture_output=True, text=True, encoding="utf-8", timeout=10)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
-    @unittest.skipUnless(shutil.which("node") is not None, "node runtime required for DOM interaction suite")
+    @unittest.skipUnless(shutil.which("node") is not None or shutil.which("deno") is not None, "node or deno runtime required for DOM interaction suite")
     def test_frontend_dom_interactions(self) -> None:
         dom_script = ROOT / "tests" / "test_frontend_dom.mjs"
         self.assertTrue(dom_script.is_file(), "tests/test_frontend_dom.mjs missing")
+        cmd = ["node", str(dom_script)] if shutil.which("node") else ["deno", "run", "--allow-read", str(dom_script)]
         proc = subprocess.run(
-            ["node", str(dom_script)],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
             timeout=20,
         )
         self.assertEqual(proc.returncode, 0, msg=f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
-        self.assertIn("12/12 frontend DOM interaction tests passed.", proc.stdout)
+        self.assertIn("14/14 frontend DOM interaction tests passed.", proc.stdout)
 
 
 if __name__ == "__main__":

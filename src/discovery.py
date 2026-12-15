@@ -17,6 +17,7 @@ FILE_ARG_KEYS = ("Path", "file_path", "path", "TargetFile", "AbsolutePath", "Fil
 _SERVICE_TITLES_CACHE: dict[str, Any] = {"key": None, "ts": 0.0, "data": {}}
 _SERVICE_TITLES_TTL = 30.0
 _MAX_SERVICE_RESPONSE_BYTES = 2 * 1024 * 1024
+_MAX_ANNOTATION_BYTES = 1 * 1024 * 1024
 
 
 def clear_discovery_caches() -> None:
@@ -98,17 +99,25 @@ def get_brain_sources() -> list[tuple[str, Path, Path]]:
 def locate_conversation(conversation_id: str) -> tuple[str, Path, Path]:
     cid = validate_conversation_id(conversation_id)
     sources = get_brain_sources()
+    fallback_dir: tuple[str, Path, Path] | None = None
     for src, brain, root in sources:
         conv_dir = brain / cid
         try:
             if _has_symlink_component(conv_dir, brain):
                 continue
             _safe_resolve_under(conv_dir, brain)
-            if conv_dir.is_dir():
-                return src, brain, root
+            if not conv_dir.is_dir():
+                continue
+            if fallback_dir is None:
+                fallback_dir = (src, brain, root)
+            tp = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
+            if not _has_symlink_component(tp, brain):
+                resolved_tp = _safe_resolve_under(tp, brain)
+                if resolved_tp.is_file():
+                    return src, brain, root
         except (ValueError, OSError):
             continue
-    return sources[0]
+    return fallback_dir if fallback_dir is not None else sources[0]
 
 
 def transcript_path_for(conversation_id: str, full: bool = False) -> Path:
@@ -233,6 +242,8 @@ def read_annotation_title(conversation_id: str, root_dir: Path | None = None) ->
                 continue
             resolved = _safe_resolve_under(pbtxt, root)
             if not resolved.is_file():
+                continue
+            if resolved.stat().st_size > _MAX_ANNOTATION_BYTES:
                 continue
             raw = resolved.read_text(encoding="utf-8", errors="replace")
         except (ValueError, OSError):

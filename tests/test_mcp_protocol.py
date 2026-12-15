@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -244,11 +246,13 @@ class TestMcpProtocol(unittest.TestCase):
             self.assertEqual(internal_err["error"]["message"], "Internal server error")
 
     def test_stdio_subprocess_roundtrip(self) -> None:
+        huge_int_rpc = '{"jsonrpc":"2.0","id":9,"method":"ping","params":{"x":' + ("9" * 4500) + "}}"
         requests = [
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}),
             json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
             "not valid json",
+            huge_int_rpc,
             json.dumps({"jsonrpc": "2.0", "id": 3, "method": "ping"}),
         ]
         proc = subprocess.run(
@@ -261,14 +265,40 @@ class TestMcpProtocol(unittest.TestCase):
         )
         self.assertEqual(proc.stderr, b"")
         lines = [ln for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 5)
         parsed = [json.loads(ln) for ln in lines]
         self.assertEqual(parsed[0]["id"], 1)
         self.assertEqual(parsed[1]["id"], 2)
         self.assertEqual(len(parsed[1]["result"]["tools"]), 6)
         self.assertEqual(parsed[2]["error"]["code"], -32700)
-        self.assertEqual(parsed[3]["id"], 3)
-        self.assertEqual(parsed[3]["result"], {})
+        self.assertEqual(parsed[3]["error"]["code"], -32700)
+        self.assertEqual(parsed[4]["id"], 3)
+        self.assertEqual(parsed[4]["result"], {})
+
+    def test_unchanged_response_reports_pending_stale(self) -> None:
+        cid = "72727272-7272-7272-7272-727272727272"
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            tp = brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            tp.parent.mkdir(parents=True)
+            tp.write_text(
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "Hi"}) + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"TRAJECTORY_BRAIN_DIR": str(brain)}):
+                r1 = server.app_get_trajectory(cid)
+                etag = r1["structuredContent"]["etag"]
+                r_fresh = server.app_get_trajectory(cid, if_none_match=etag)
+                self.assertTrue(r_fresh["structuredContent"]["unchanged"])
+                self.assertFalse(r_fresh["structuredContent"]["pending_stale"])
+
+                old_ts = 1_700_000_000.0
+                os.utime(tp, (old_ts, old_ts))
+                r2 = server.app_get_trajectory(cid)
+                etag_old = r2["structuredContent"]["etag"]
+                r_stale = server.app_get_trajectory(cid, if_none_match=etag_old)
+                self.assertTrue(r_stale["structuredContent"]["unchanged"])
+                self.assertTrue(r_stale["structuredContent"]["pending_stale"])
 
 
 if __name__ == "__main__":
